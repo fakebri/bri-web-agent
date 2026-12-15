@@ -1,0 +1,25 @@
+{
+  "name": "gemini-web-agent",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Chrome MV3 Extension (WXT + Vue 3 + TypeScript) for Gemini Web Agent: Goal Loop, Task Thinking Unlock, Quota Telemetry, MCP Permission Guard, Watchdog & Human-in-the-Loop Side Panel.",
+  "type": "module",
+  "scripts": {
+    "dev": "wxt",
+    "dev:firefox": "wxt -b firefox",
+    "build": "wxt build",
+    "zip": "wxt zip",
+    "postinstall": "wxt prepare",
+    "typecheck": "vue-tsc --noEmit"
+  },
+  "dependencies": {
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.287",
+    "@wxt-dev/module-vue": "^1.0.2",
+    "typescript": "^5.7.2",
+    "vue-tsc": "^2.2.0",
+    "wxt": "^0.19.24"
+  }
+}

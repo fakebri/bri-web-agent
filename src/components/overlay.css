@@ -1,0 +1,419 @@
+:host {
+  all: initial;
+  --bg: rgba(24, 26, 29, 0.78);
+  --pill-bg: rgba(24, 26, 29, 0.6);
+  --pill-hover: rgba(36, 39, 44, 0.76);
+  --pill-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  --surface: rgba(30, 32, 36, 0.72);
+  --surface-2: rgba(255, 255, 255, 0.065);
+  --border: rgba(255, 255, 255, 0.14);
+  --text: #e8eaed;
+  --muted: #9aa0a6;
+  --accent: #8ab4f8;
+  --accent-bg: rgba(138, 180, 248, 0.16);
+  --ok: #81c995;
+  --ok-bg: rgba(129, 201, 149, 0.14);
+  --warn: #fdd663;
+  --warn-bg: rgba(253, 214, 99, 0.14);
+  --danger: #f28b82;
+  --danger-bg: rgba(242, 139, 130, 0.18);
+  --track: rgba(255, 255, 255, 0.12);
+  --shadow: 0 8px 26px rgba(0, 0, 0, 0.34);
+  --pill-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+  font-family: "Google Sans", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text);
+}
+
+.gum-root {
+  position: fixed;
+  top: 12px;
+  right: 196px;
+  z-index: 2147483640;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  user-select: none;
+  color: var(--text);
+}
+
+.gum-root.gum-light {
+  --bg: rgba(255, 255, 255, 0.82);
+  --pill-bg: rgba(255, 255, 255, 0.66);
+  --pill-hover: rgba(255, 255, 255, 0.84);
+  --pill-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.78);
+  --surface: rgba(255, 255, 255, 0.78);
+  --surface-2: rgba(0, 0, 0, 0.045);
+  --border: rgba(0, 0, 0, 0.1);
+  --text: #1f1f1f;
+  --muted: #5f6368;
+  --accent: #1a73e8;
+  --accent-bg: rgba(26, 115, 232, 0.12);
+  --ok: #188038;
+  --ok-bg: rgba(24, 128, 56, 0.12);
+  --warn: #e37400;
+  --warn-bg: rgba(227, 116, 0, 0.12);
+  --danger: #d93025;
+  --danger-bg: rgba(217, 48, 37, 0.12);
+  --track: rgba(0, 0, 0, 0.09);
+  --shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+  --pill-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
+}
+
+.gum-island-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gum-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 9px 0 11px;
+  border-radius: 999px;
+  background: var(--pill-bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1;
+  box-shadow: var(--pill-shadow), var(--pill-highlight);
+  backdrop-filter: blur(18px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  cursor: grab;
+  touch-action: none;
+  animation: gum-pop-in 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
+}
+
+.gum-pill:hover {
+  background: var(--pill-hover);
+}
+
+.gum-pill.gum-pill-active {
+  border-color: var(--accent);
+}
+
+.gum-pill.gum-dragging {
+  cursor: grabbing;
+}
+
+.gum-pill-dot-only {
+  padding: 0 10px;
+  gap: 6px;
+}
+
+@keyframes gum-pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.88) translateY(-2px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.gum-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.gum-dot-pulse {
+  animation: gum-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes gum-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.35); opacity: 0.55; }
+}
+
+.gum-pill-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.gum-pill-label {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.gum-pill-val {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.gum-sep {
+  width: 1px;
+  height: 12px;
+  background: var(--border);
+}
+
+.gum-quick-stop {
+  border: none;
+  border-radius: 999px;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--danger-bg);
+  color: var(--danger);
+  cursor: pointer;
+}
+
+.gum-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.gum-icon-btn:hover {
+  background: var(--track);
+  color: var(--text);
+}
+
+.gum-spin svg {
+  animation: gum-rotate 0.8s linear infinite;
+}
+
+@keyframes gum-rotate {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.gum-card {
+  margin-top: 8px;
+  width: 344px;
+  max-width: calc(100vw - 24px);
+  max-height: 78vh;
+  overflow-y: auto;
+  border-radius: 16px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+  box-shadow: var(--shadow), var(--pill-highlight);
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  padding: 14px;
+  box-sizing: border-box;
+  user-select: text;
+  transition: width 0.18s ease;
+}
+
+.gum-card.gum-card-approval {
+  width: 380px;
+}
+
+.gum-card.gum-card-unlock {
+  width: 340px;
+}
+
+.gum-card.gum-card-goal {
+  width: 440px;
+}
+
+.gum-card.gum-card-tabs {
+  width: 360px;
+}
+
+.gum-card::-webkit-scrollbar {
+  width: 5px;
+}
+
+.gum-card::-webkit-scrollbar-thumb {
+  background: var(--track);
+  border-radius: 99px;
+}
+
+.gum-root.gum-light *::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.16);
+}
+
+.gum-root.gum-light *::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.28);
+}
+
+.gum-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.gum-card-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gum-card-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.gum-tier-badge {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.gum-tabs {
+  display: flex;
+  gap: 3px;
+  margin-bottom: 12px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.gum-tab {
+  flex: 1 0 auto;
+  white-space: nowrap;
+  border: none;
+  border-radius: 7px;
+  padding: 5px 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.gum-tab.active {
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+}
+
+.gum-pool {
+  margin-bottom: 12px;
+}
+
+.gum-pool-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 5px;
+}
+
+.gum-pool-name {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.gum-pool-pct {
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.gum-bar-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--track);
+  overflow: hidden;
+  margin-bottom: 5px;
+}
+
+.gum-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.35s ease, background-color 0.25s ease;
+}
+
+.gum-pool-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.gum-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 10px 0;
+}
+
+.gum-goal-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  margin-bottom: 10px;
+}
+
+.gum-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.gum-footer-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gum-select {
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 11px;
+  padding: 2px 4px;
+  outline: none;
+  cursor: pointer;
+}
+
+.gum-select option {
+  background: #202124;
+  color: #e3e3e3;
+}
+
+.gum-root.gum-light .gum-select option {
+  background: #ffffff;
+  color: #1f1f1f;
+}
+
+.gum-link {
+  color: var(--accent);
+  text-decoration: none;
+  font-size: 11px;
+}
+
+.gum-link:hover {
+  text-decoration: underline;
+}
+
+.gum-error {
+  font-size: 11px;
+  color: var(--danger);
+  margin-bottom: 8px;
+}

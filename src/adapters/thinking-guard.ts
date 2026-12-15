@@ -1,0 +1,414 @@
+import { SELECTORS } from './selectors';
+import { sleep } from './gemini-dom';
+import { ThinkingPref } from '../core/types';
+import { loadThinkingPref, saveThinkingPref } from '../storage/store';
+
+const LEVEL_LABELS: Record<number, string> = { 1: '低', 4: '中', 2: '高', 3: '极低' };
+
+export interface ThinkingGuardHandle {
+  notifyHeaderLevel: (level: number) => void;
+}
+
+export function installThinkingLevelGuard(
+  onPrefChanged?: (pref: ThinkingPref) => void
+): ThinkingGuardHandle {
+  let cachedPref: ThinkingPref | null = null;
+  let isRestoring = false;
+  let checkTimer: number | null = null;
+  let verifiedSignature: string | null = null;
+  let lastHeaderLevel: number | null = null;
+  let lastHeaderAt = 0;
+  const unsupportedModeLevels = new Set<string>();
+  const attemptHistory = new Map<string, { count: number; resetAt: number }>();
+
+  loadThinkingPref().then((pref) => {
+    cachedPref = pref;
+    if (pref) scheduleCheck(300, 'storage-init');
+  });
+
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.gwa_thinking_pref_v1) {
+      cachedPref = (changes.gwa_thinking_pref_v1.newValue as ThinkingPref) || null;
+      verifiedSignature = null;
+      attemptHistory.clear();
+      scheduleCheck(120, 'storage-sync');
+    }
+  });
+
+  function decodeVeMetadata(jslog: string): unknown {
+    if (typeof jslog !== 'string') return null;
+    const m = jslog.match(/BardVeMetadataKey:([A-Za-z0-9+/_=-]+)/);
+    if (!m) return null;
+    try {
+      let b64 = m[1].replace(/-/g, '+').replace(/_/g, '/');
+      while (b64.length % 4) b64 += '=';
+      return JSON.parse(atob(b64));
+    } catch {
+      return null;
+    }
+  }
+
+  function extractModeIdFromButton(btn: Element | null): string {
+    if (!btn) return '';
+    const meta = decodeVeMetadata(btn.getAttribute('jslog') || '');
+    if (Array.isArray(meta)) {
+      for (let i = meta.length - 1; i >= 0; i--) {
+        const entry = meta[i];
+        if (Array.isArray(entry) && typeof entry[0] === 'string' && entry[0].length >= 8) {
+          return entry[0];
+        }
+      }
+    }
+    return '';
+  }
+
+  function extractThinkingLevelFromItem(
+    item: Element | null
+  ): { level: number; modeId: string; label: string } | null {
+    if (!item) return null;
+    const jslog = item.getAttribute('jslog') || '';
+    if (jslog.startsWith('323336;') || jslog.includes(';323336;')) {
+      const meta = decodeVeMetadata(jslog);
+      if (Array.isArray(meta)) {
+        for (let i = meta.length - 1; i >= 0; i--) {
+          const entry = meta[i];
+          if (Array.isArray(entry) && typeof entry[1] === 'number' && entry[1] > 0) {
+            return {
+              level: entry[1],
+              modeId: typeof entry[0] === 'string' ? entry[0] : '',
+              label:
+                LEVEL_LABELS[entry[1]] ||
+                (item.textContent || '').trim().split(/\s+/)[0] ||
+                String(entry[1]),
+            };
+          }
+        }
+      }
+    }
+    const text = (item.textContent || '').trim();
+    const firstToken = text.split(/\s+/)[0] || '';
+    if (/^(低|Low)$/i.test(firstToken)) return { level: 1, modeId: '', label: firstToken };
+    if (/^(中|Medium)$/i.test(firstToken)) return { level: 4, modeId: '', label: firstToken };
+    if (/^(高|High)$/i.test(firstToken)) return { level: 2, modeId: '', label: firstToken };
+    if (/^(极低|Minimal)$/i.test(firstToken)) return { level: 3, modeId: '', label: firstToken };
+    return null;
+  }
+
+  function isThinkingLevelMenuItem(item: Element | null): boolean {
+    if (!item || item.getAttribute('role') !== 'menuitemradio') return false;
+    const jslog = item.getAttribute('jslog') || '';
+    if (jslog.startsWith('323336;') || jslog.includes(';323336;')) return true;
+    const trigger = document.querySelector(SELECTORS.thinkingSubmenuTrigger);
+    const controlsId = trigger?.getAttribute('aria-controls');
+    if (controlsId) {
+      const submenu = document.getElementById(controlsId);
+      if (submenu && submenu.contains(item)) return true;
+    }
+    return false;
+  }
+
+  function parseLevelFromButtonText(btn: Element | null): number | null {
+    if (!btn) return null;
+    const labelEl = btn.querySelector(SELECTORS.modePillLabel);
+    const pillText = ((labelEl ? labelEl.textContent : btn.textContent) || '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const ariaLabel = (btn.getAttribute('aria-label') || '').trim();
+    const combined = `${pillText} ${ariaLabel}`;
+
+    if (/(?:^|[\s“"'])(?:极低|Minimal)(?:$|[\s”"'])/i.test(combined)) return 3;
+    if (/(?:^|[\s“"'])(?:高|High)(?:$|[\s”"'])/i.test(combined)) return 2;
+    if (/(?:^|[\s“"'])(?:中|Medium)(?:$|[\s”"'])/i.test(combined)) return 4;
+    if (/(?:^|[\s“"'])(?:低|Low)(?:$|[\s”"'])/i.test(combined)) return 1;
+    return null;
+  }
+
+  function getModeButton(): HTMLButtonElement | null {
+    return document.querySelector<HTMLButtonElement>(SELECTORS.modeMenuButton);
+  }
+
+  function getButtonSignature(btn: Element, preferredLevel: number): string {
+    const modeId = extractModeIdFromButton(btn);
+    const labelEl = btn.querySelector(SELECTORS.modePillLabel);
+    const pillText = ((labelEl ? labelEl.textContent : btn.textContent) || '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const ariaLabel = (btn.getAttribute('aria-label') || '').trim();
+    return `${modeId}|${pillText}|${ariaLabel}|${preferredLevel}`;
+  }
+
+  function ensureRestoreStyle(): void {
+    if (document.getElementById('gwa-restore-style')) return;
+    const style = document.createElement('style');
+    style.id = 'gwa-restore-style';
+    style.textContent = 'html.gwa-restoring .cdk-overlay-container { opacity: 0 !important; }';
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  async function waitForElement<T>(finder: () => T | null, timeoutMs: number): Promise<T | null> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const el = finder();
+      if (el) return el;
+      await sleep(25);
+    }
+    return null;
+  }
+
+  function findThinkingOptionItems(trigger: Element): HTMLElement[] {
+    const byJslog = Array.from(document.querySelectorAll<HTMLElement>(SELECTORS.thinkingOptionItems));
+    if (byJslog.length > 0) return byJslog;
+    const controlsId = trigger.getAttribute('aria-controls');
+    if (controlsId) {
+      const submenu = document.getElementById(controlsId);
+      if (submenu) {
+        return Array.from(
+          submenu.querySelectorAll<HTMLElement>(
+            'gem-menu-item[role="menuitemradio"], [role="menuitemradio"]'
+          )
+        );
+      }
+    }
+    return [];
+  }
+
+  async function closeMenuIfOpen(modeBtn: HTMLButtonElement): Promise<void> {
+    if (modeBtn.getAttribute('aria-expanded') === 'true') {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true })
+      );
+      await sleep(40);
+      if (modeBtn.getAttribute('aria-expanded') === 'true') {
+        modeBtn.click();
+        await sleep(40);
+      }
+    }
+  }
+
+  function recordManualSelection(item: Element): void {
+    if (isRestoring) return;
+    if (!isThinkingLevelMenuItem(item)) return;
+    if (item.getAttribute('aria-disabled') === 'true') return;
+    const info = extractThinkingLevelFromItem(item);
+    if (info && info.level) {
+      const pref: ThinkingPref = {
+        level: info.level,
+        label: info.label || LEVEL_LABELS[info.level] || String(info.level),
+        updatedAt: Date.now(),
+      };
+      cachedPref = pref;
+      verifiedSignature = null;
+      attemptHistory.clear();
+      saveThinkingPref(pref);
+      onPrefChanged?.(pref);
+    }
+  }
+
+  document.addEventListener(
+    'click',
+    (e) => {
+      if (!e.isTrusted || isRestoring) return;
+      const target = (e.target as Element | null)?.closest?.(
+        'gem-menu-item[role="menuitemradio"], [role="menuitemradio"]'
+      );
+      if (target) recordManualSelection(target);
+    },
+    true
+  );
+
+  document.addEventListener(
+    'keydown',
+    (e) => {
+      if (!e.isTrusted || isRestoring) return;
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const target =
+        (e.target as Element | null)?.closest?.(
+          'gem-menu-item[role="menuitemradio"], [role="menuitemradio"]'
+        ) ||
+        document.activeElement?.closest?.(
+          'gem-menu-item[role="menuitemradio"], [role="menuitemradio"]'
+        );
+      if (target) recordManualSelection(target);
+    },
+    true
+  );
+
+  async function checkAndRestore(reason: string): Promise<void> {
+    if (isRestoring || document.hidden) return;
+    const preferred = cachedPref;
+    if (!preferred) return;
+
+    const modeBtn = getModeButton();
+    if (!modeBtn || modeBtn.disabled || modeBtn.getAttribute('aria-disabled') === 'true') return;
+    if (modeBtn.getAttribute('aria-expanded') === 'true') return;
+
+    const modeId = extractModeIdFromButton(modeBtn);
+    const modeKey = `${modeId}:${preferred.level}`;
+    if (modeId && unsupportedModeLevels.has(modeKey)) return;
+
+    const sig = getButtonSignature(modeBtn, preferred.level);
+    const detectedLevel = parseLevelFromButtonText(modeBtn);
+    const headerMismatch =
+      lastHeaderLevel !== null &&
+      Date.now() - lastHeaderAt < 4000 &&
+      lastHeaderLevel !== preferred.level;
+
+    if (detectedLevel === preferred.level && !headerMismatch) {
+      verifiedSignature = sig;
+      return;
+    }
+    if (detectedLevel === null && preferred.level === 1 && !headerMismatch) {
+      verifiedSignature = sig;
+      return;
+    }
+    if (verifiedSignature === sig && !headerMismatch) return;
+
+    const now = Date.now();
+    const hist = attemptHistory.get(sig);
+    if (hist && now < hist.resetAt) {
+      if (hist.count >= 2) return;
+      hist.count += 1;
+    } else {
+      attemptHistory.set(sig, { count: 1, resetAt: now + 6000 });
+    }
+
+    isRestoring = true;
+    ensureRestoreStyle();
+    document.documentElement.classList.add('gwa-restoring');
+
+    try {
+      modeBtn.click();
+      const trigger = await waitForElement(
+        () => document.querySelector<HTMLElement>(SELECTORS.thinkingSubmenuTrigger),
+        650
+      );
+      if (!trigger || trigger.getAttribute('aria-disabled') === 'true') {
+        if (modeId) unsupportedModeLevels.add(modeKey);
+        await closeMenuIfOpen(modeBtn);
+        return;
+      }
+
+      trigger.click();
+      let options = await waitForElement(() => {
+        const items = findThinkingOptionItems(trigger);
+        return items.length > 0 ? items : null;
+      }, 220);
+
+      if (!options) {
+        trigger.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+        trigger.dispatchEvent(new PointerEvent('pointerenter', { bubbles: true }));
+        options = await waitForElement(() => {
+          const items = findThinkingOptionItems(trigger);
+          return items.length > 0 ? items : null;
+        }, 500);
+      }
+
+      if (!options || options.length === 0) {
+        await closeMenuIfOpen(modeBtn);
+        return;
+      }
+
+      let targetItem: HTMLElement | null = null;
+      for (const item of options) {
+        const info = extractThinkingLevelFromItem(item);
+        if (info && info.level === preferred.level) {
+          targetItem = item;
+          break;
+        }
+      }
+
+      if (!targetItem || targetItem.getAttribute('aria-disabled') === 'true') {
+        if (modeId) unsupportedModeLevels.add(modeKey);
+        await closeMenuIfOpen(modeBtn);
+        return;
+      }
+
+      if (targetItem.getAttribute('aria-checked') === 'true') {
+        await closeMenuIfOpen(modeBtn);
+        verifiedSignature = getButtonSignature(modeBtn, preferred.level);
+        lastHeaderLevel = preferred.level;
+        lastHeaderAt = Date.now();
+        return;
+      }
+
+      console.info(
+        `[Gemini Web Agent] 检测到思考等级被重置 (${reason})，自动还原为 ${preferred.label}`
+      );
+      targetItem.click();
+      await sleep(120);
+      await closeMenuIfOpen(modeBtn);
+      lastHeaderLevel = preferred.level;
+      lastHeaderAt = Date.now();
+      verifiedSignature = getButtonSignature(modeBtn, preferred.level);
+    } catch {
+      await closeMenuIfOpen(modeBtn);
+    } finally {
+      document.documentElement.classList.remove('gwa-restoring');
+      isRestoring = false;
+    }
+  }
+
+  function scheduleCheck(delayMs: number, reason: string): void {
+    if (isRestoring) return;
+    if (checkTimer !== null) clearTimeout(checkTimer);
+    checkTimer = window.setTimeout(() => {
+      checkTimer = null;
+      checkAndRestore(reason);
+    }, delayMs);
+  }
+
+  const root = document.body || document.documentElement;
+  if (root) {
+    const observer = new MutationObserver((mutations) => {
+      if (isRestoring || !cachedPref) return;
+      const modeBtn = getModeButton();
+      if (!modeBtn) return;
+
+      for (const m of mutations) {
+        const target = m.target;
+        if (!target) continue;
+        if (
+          target === modeBtn ||
+          modeBtn.contains(target) ||
+          (target.nodeType === 1 &&
+            (target as Element).querySelector?.(SELECTORS.modeMenuButton))
+        ) {
+          scheduleCheck(100, 'button-mutation');
+          return;
+        }
+        if (m.type === 'attributes' && m.attributeName === 'aria-pressed') {
+          scheduleCheck(160, 'host-mode-switch');
+          return;
+        }
+      }
+    });
+
+    observer.observe(root, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ['aria-label', 'jslog', 'aria-pressed'],
+    });
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) scheduleCheck(150, 'tab-visible');
+  });
+
+  window.setInterval(() => {
+    if (!document.hidden && !isRestoring) {
+      checkAndRestore('periodic-check');
+    }
+  }, 2000);
+
+  return {
+    notifyHeaderLevel(level: number) {
+      lastHeaderLevel = level;
+      lastHeaderAt = Date.now();
+      if (cachedPref && level !== cachedPref.level && !isRestoring) {
+        scheduleCheck(120, `header-mismatch:${level}->${cachedPref.level}`);
+      }
+    },
+  };
+}

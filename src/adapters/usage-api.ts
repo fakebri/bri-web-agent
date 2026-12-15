@@ -1,0 +1,148 @@
+import { UsageData, UsagePool } from '../core/types';
+
+let cachedXsrfToken: string | null = null;
+
+function getEndpoints(prefix: string) {
+  const cleanPrefix = prefix && prefix.startsWith('/') ? prefix : '';
+  const base = `https://gemini.google.com${cleanPrefix}/_/BardChatUi/graphql`;
+  return {
+    xsrfToken: `${base}/xsrfToken`,
+    executeQuery: `${base}/schemas/GEMINI_WEB_GRAPHQL/executeQuery`,
+  };
+}
+
+async function acquireXsrfToken(prefix: string, forceRefresh: boolean): Promise<string> {
+  if (!forceRefresh && cachedXsrfToken) return cachedXsrfToken;
+  const endpoints = getEndpoints(prefix);
+  const res = await fetch(endpoints.xsrfToken, { credentials: 'include' });
+  if (!res.ok) {
+    throw new Error(`XSRF HTTP ${res.status}`);
+  }
+  const raw = (await res.text()).trim();
+  const cleaned = raw.replace(/^\)\]\}'\s*/, '');
+  let token = cleaned;
+  if (cleaned.startsWith('{')) {
+    try {
+      const obj = JSON.parse(cleaned);
+      token = obj.token || obj.xsrfToken || cleaned;
+    } catch {}
+  }
+  cachedXsrfToken = token;
+  return token;
+}
+
+export async function discoverLatestQuerySignature(): Promise<string | null> {
+  try {
+    const htmlRes = await fetch('https://gemini.google.com/usage', { credentials: 'include' });
+    if (!htmlRes.ok) return null;
+    const html = await htmlRes.text();
+    const usageJsMatch = html.match(/https:\/\/www\.gstatic\.com\/[^"'\s]+?\/usage-[A-Za-z0-9_-]+\.js/);
+    if (!usageJsMatch) return null;
+    const usageJsUrl = usageJsMatch[0];
+    const baseDir = usageJsUrl.slice(0, usageJsUrl.lastIndexOf('/') + 1);
+    const usageJs = await (await fetch(usageJsUrl)).text();
+    const sharedMatches = Array.from(usageJs.matchAll(/\.\/(shared-[A-Za-z0-9_-]+\.js)/g)).map(
+      (m) => m[1]
+    );
+    for (const file of sharedMatches) {
+      const txt = await (await fetch(baseDir + file)).text();
+      const sigMatch = txt.match(/id:[`"']([^`"']+)[`"'][^}]*name:[`"']UsagePageQuery[`"']/);
+      if (sigMatch && sigMatch[1]) {
+        return sigMatch[1];
+      }
+    }
+  } catch {}
+  return null;
+}
+
+export function parseUsageResponse(json: any): UsageData | null {
+  const root = Array.isArray(json) ? json[0] : json;
+  const info = root?.data?.viewer?.if_can_see_usage_limits?.rpcs?.getUsageInfo;
+  if (!info || !Array.isArray(info.pools)) return null;
+
+  const findPool = (type: string) => info.pools.find((p: any) => p && p.poolType === type) || null;
+  const fiveHourly = findPool('GXU_FIVE_HOURLY') || info.pools[0] || null;
+  const weekly = findPool('GXU_WEEKLY') || info.pools[1] || null;
+
+  const mapPool = (p: any): UsagePool | null => {
+    if (!p) return null;
+    const pct =
+      typeof p.percentageUsed === 'number' ? Math.max(0, Math.min(1, p.percentageUsed)) : null;
+    const rem = p.remainingCredits != null ? Number(p.remainingCredits) : null;
+    const refreshAt = p.gxu && p.gxu.windowRefreshesAt ? String(p.gxu.windowRefreshesAt) : null;
+    return {
+      poolType: String(p.poolType || ''),
+      percentageUsed: pct,
+      remainingCredits: Number.isFinite(rem) ? rem : null,
+      windowRefreshesAt: refreshAt,
+    };
+  };
+
+  return {
+    subscriptionTier: String(info.subscriptionTier || ''),
+    useOverageAiCredits: Boolean(info.useOverageAiCredits),
+    fiveHourly: mapPool(fiveHourly),
+    weekly: mapPool(weekly),
+    fetchedAt: Date.now(),
+  };
+}
+
+async function executeQuery(prefix: string, token: string, signature: string): Promise<Response> {
+  const endpoints = getEndpoints(prefix);
+  return fetch(endpoints.executeQuery, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      'X-Framework-XSRF-Token': token,
+    },
+    body: JSON.stringify({
+      querySignature: signature,
+      variables: {
+        includeUsageLimits: true,
+        g1Request: { entrypoints: ['GEMINI_USAGE_SETTINGS_UPGRADE_BANNER'] },
+        workspaceRequest: { recommendationsForSurfaceRequests: [] },
+      },
+    }),
+  });
+}
+
+export async function fetchUsageQuotaRemote(
+  prefix: string,
+  currentSignature: string,
+  onSignatureRotated?: (newSig: string) => Promise<void>
+): Promise<UsageData> {
+  let token = await acquireXsrfToken(prefix, false);
+  let res = await executeQuery(prefix, token, currentSignature);
+
+  if (res.status === 400 || res.status === 401 || res.status === 403) {
+    token = await acquireXsrfToken(prefix, true);
+    res = await executeQuery(prefix, token, currentSignature);
+  }
+
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+
+  let rawText = (await res.text()).trim().replace(/^\)\]\}'\s*/, '');
+  let parsed = parseUsageResponse(JSON.parse(rawText));
+
+  if (!parsed) {
+    const newSig = await discoverLatestQuerySignature();
+    if (newSig && newSig !== currentSignature) {
+      await onSignatureRotated?.(newSig);
+      res = await executeQuery(prefix, token, newSig);
+      if (res.ok) {
+        rawText = (await res.text()).trim().replace(/^\)\]\}'\s*/, '');
+        parsed = parseUsageResponse(JSON.parse(rawText));
+      }
+    }
+  }
+
+  if (!parsed) {
+    throw new Error('接口未返回用量数据（请确认已登录 Gemini）');
+  }
+
+  return parsed;
+}

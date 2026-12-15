@@ -1,0 +1,329 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue';
+import type { AgentConfig, ApprovalMode, TabSessionState } from '../core/types';
+import { getNormalizedMcpList } from '../core/state-machine';
+
+const props = defineProps<{
+  config: AgentConfig;
+  session: TabSessionState | null;
+  availableMcps?: string[];
+  discoveringMcps?: boolean;
+  discoverMcpError?: string | null;
+}>();
+
+const emit = defineEmits<{
+  updateConfig: [patch: Partial<AgentConfig>];
+  approvalDecision: [decision: 'allow_once' | 'allow_session' | 'deny', denyFeedback?: string];
+  discoverMcps: [];
+}>();
+
+const denyReason = ref('');
+const customMcpInput = ref('');
+const rulesOpen = ref(false);
+
+function setField<K extends keyof AgentConfig>(key: K, value: AgentConfig[K]) {
+  emit('updateConfig', { [key]: value });
+}
+
+const selectedMcps = computed(() => getNormalizedMcpList(props.config.mcpMention));
+
+const allMcpOptions = computed(() => {
+  const seen = new Set<string>();
+  const list: string[] = [];
+  for (const name of [...selectedMcps.value, ...(props.availableMcps || [])]) {
+    const clean = name.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    list.push(clean);
+  }
+  return list;
+});
+
+function isSelected(name: string): boolean {
+  const target = name.toLowerCase();
+  return selectedMcps.value.some((n) => n.toLowerCase() === target);
+}
+
+function toggleMcp(name: string) {
+  const target = name.toLowerCase();
+  const next = isSelected(name)
+    ? selectedMcps.value.filter((n) => n.toLowerCase() !== target)
+    : [...selectedMcps.value, name];
+  setField('mcpMention', next.join(', '));
+}
+
+function addCustomMcp() {
+  const clean = customMcpInput.value.trim().replace(/^@+/, '').trim();
+  if (!clean) return;
+  if (!isSelected(clean)) {
+    setField('mcpMention', [...selectedMcps.value, clean].join(', '));
+  }
+  customMcpInput.value = '';
+}
+</script>
+
+<template>
+  <!-- 1. Active Pending Approval Card -->
+  <div
+    v-if="session?.pendingApproval"
+    class="card"
+    :style="{
+      borderColor:
+        session.pendingApproval.riskLevel === 'high'
+          ? 'rgba(242, 139, 130, 0.55)'
+          : 'rgba(253, 214, 99, 0.45)',
+    }"
+  >
+    <div class="section-title">
+      <span
+        :style="{
+          color: session.pendingApproval.riskLevel === 'high' ? 'var(--danger)' : 'var(--warn)',
+        }"
+      >
+        {{ session.pendingApproval.riskLevel === 'high' ? '高危调用拦截 · 待审批' : 'MCP 工具调用 · 待审批' }}
+      </span>
+      <span
+        class="badge"
+        :class="session.pendingApproval.riskLevel === 'high' ? 'badge-danger' : 'badge-warn'"
+      >
+        {{ session.pendingApproval.matchedRule }}
+      </span>
+    </div>
+
+    <div style="font-weight: 700; margin-bottom: 5px; word-break: break-all">
+      {{ session.pendingApproval.toolName }}
+    </div>
+    <div
+      style="
+        background: var(--surface-2);
+        border-radius: 8px;
+        padding: 8px;
+        font-size: 11.5px;
+        color: var(--muted);
+        max-height: 110px;
+        overflow-y: auto;
+        margin-bottom: 8px;
+        word-break: break-word;
+      "
+    >
+      {{ session.pendingApproval.summary }}
+    </div>
+
+    <div class="row">
+      <input
+        v-model="denyReason"
+        class="input"
+        placeholder="若拒绝，可填原因让模型换安全方案（留空则直接拒绝）"
+      />
+    </div>
+
+    <div style="display: flex; gap: 6px; flex-wrap: wrap">
+      <button
+        type="button"
+        class="btn btn-ok"
+        style="flex: 1"
+        @click="emit('approvalDecision', 'allow_once')"
+      >
+        放行一次
+      </button>
+      <button
+        v-if="session.pendingApproval.riskLevel !== 'high'"
+        type="button"
+        class="btn btn-primary"
+        style="flex: 1"
+        @click="emit('approvalDecision', 'allow_session')"
+      >
+        本会话白名单
+      </button>
+      <button
+        type="button"
+        class="btn btn-danger"
+        style="flex: 1"
+        @click="emit('approvalDecision', 'deny', denyReason)"
+      >
+        拒绝
+      </button>
+    </div>
+  </div>
+
+  <!-- 2. Auto-Attach @ MCP Tools (Clean Pill Chips) -->
+  <div class="card">
+    <div class="section-title">
+      <span>自动附带 @ 工具</span>
+      <button
+        type="button"
+        class="btn btn-ghost"
+        style="padding: 2px 8px; font-size: 11px"
+        :disabled="discoveringMcps"
+        @click="emit('discoverMcps')"
+      >
+        {{ discoveringMcps ? '获取中…' : '↻ 获取' }}
+      </button>
+    </div>
+
+    <div v-if="allMcpOptions.length > 0" class="mcp-chip-grid">
+      <button
+        v-for="tool in allMcpOptions"
+        :key="tool"
+        type="button"
+        class="mcp-chip"
+        :class="{ active: isSelected(tool) }"
+        :title="isSelected(tool) ? '点击取消附带' : '点击自动附带'"
+        @click="toggleMcp(tool)"
+      >
+        <span class="mcp-chip-text">@{{ tool }}</span>
+      </button>
+    </div>
+    <div v-else style="font-size: 11px; color: var(--muted); padding: 2px 0 4px">
+      点右上角「↻ 获取」读取当前页面可用工具，或在下方手动添加。
+    </div>
+
+    <div v-if="discoverMcpError" style="font-size: 11px; color: var(--warn); margin-top: 6px">
+      {{ discoverMcpError }}
+    </div>
+
+    <div class="mcp-add-row">
+      <input
+        v-model="customMcpInput"
+        type="text"
+        class="input"
+        style="flex: 1; padding: 5px 8px; font-size: 11.5px"
+        placeholder="手动补充工具名，回车添加…"
+        @keydown.enter.prevent="addCustomMcp"
+      />
+      <button
+        type="button"
+        class="btn btn-ghost"
+        style="padding: 5px 10px; font-size: 11.5px"
+        @click="addCustomMcp"
+      >
+        添加
+      </button>
+    </div>
+
+    <div style="margin-top: 8px; font-size: 11.5px; color: var(--muted)">
+      <label style="display: inline-flex; align-items: center; gap: 5px; cursor: pointer">
+        <input
+          type="checkbox"
+          :checked="config.autoPickMention"
+          @change="setField('autoPickMention', ($event.target as HTMLInputElement).checked)"
+        />
+        发送时自动点选 @ 下拉菜单（手打 / 语音 / Goal 全局生效）
+      </label>
+    </div>
+  </div>
+
+  <!-- 2.5. Global Project Docs Auto-Load (AGENTS.md / CLAUDE.md) -->
+  <div class="card">
+    <div class="section-title">
+      <span>项目规范自动加载</span>
+      <button
+        type="button"
+        class="btn"
+        :class="config.autoLoadProjectDocs ? 'btn-ok' : 'btn-ghost'"
+        style="padding: 2px 8px; font-size: 11px"
+        @click="setField('autoLoadProjectDocs', !config.autoLoadProjectDocs)"
+      >
+        {{ config.autoLoadProjectDocs ? '已开启' : '已关闭' }}
+      </button>
+    </div>
+
+    <div style="font-size: 11px; color: var(--muted); margin-bottom: 8px">
+      新对话首轮发送时自动提示模型先读取项目根目录规范文档（每段对话仅注入一次，支持手聊与 Goal）。
+    </div>
+
+    <div v-if="config.autoLoadProjectDocs" class="grid-2">
+      <div>
+        <label class="label">自动读取文档</label>
+        <input
+          type="text"
+          class="input"
+          placeholder="AGENTS.md, CLAUDE.md"
+          :value="config.projectDocFiles"
+          @input="setField('projectDocFiles', ($event.target as HTMLInputElement).value)"
+        />
+      </div>
+      <div>
+        <label class="label">生效范围</label>
+        <select
+          class="select"
+          :value="config.projectDocsScope"
+          @change="
+            setField(
+              'projectDocsScope',
+              ($event.target as HTMLSelectElement).value as 'task_mode' | 'all'
+            )
+          "
+        >
+          <option value="task_mode">仅任务模式</option>
+          <option value="all">全部对话</option>
+        </select>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3. Global MCP Auto-Approval Settings -->
+  <div class="card">
+    <div class="section-title">
+      <span>MCP 工具调用自动审批</span>
+      <button
+        type="button"
+        class="btn"
+        :class="config.globalAutoApproval ? 'btn-ok' : 'btn-ghost'"
+        style="padding: 2px 8px; font-size: 11px"
+        @click="setField('globalAutoApproval', !config.globalAutoApproval)"
+      >
+        {{ config.globalAutoApproval ? '全局已开启' : '全局已关闭' }}
+      </button>
+    </div>
+
+    <div style="font-size: 11px; color: var(--muted); margin-bottom: 10px">
+      开启后在普通对话与任务模式下均全局生效，无需开启 Goal 也能自动放行白名单工具。
+    </div>
+
+    <div class="row">
+      <label class="label">审批策略</label>
+      <select
+        class="select"
+        :value="config.approvalMode"
+        @change="setField('approvalMode', ($event.target as HTMLSelectElement).value as ApprovalMode)"
+      >
+        <option value="auto_whitelist">白名单自动放行，其余弹窗人工审批（推荐）</option>
+        <option value="auto_safe">除黑名单高危操作外，其余全部自动放行</option>
+        <option value="manual_all">全部交由人工审批</option>
+      </select>
+    </div>
+
+    <div
+      class="sub-heading collapse-head"
+      :style="{ marginBottom: rulesOpen ? '6px' : '0' }"
+      @click="rulesOpen = !rulesOpen"
+    >
+      <span>自定义黑白名单规则 {{ rulesOpen ? '▴' : '▾' }}</span>
+      <span class="collapse-meta">白名单放行 · 黑名单拦截</span>
+    </div>
+
+    <div v-if="rulesOpen">
+      <div class="row">
+        <label class="label">自动放行白名单（关键词/正则，逗号或换行分隔）</label>
+        <textarea
+          class="textarea"
+          :value="config.approvalWhitelist"
+          @input="setField('approvalWhitelist', ($event.target as HTMLTextAreaElement).value)"
+        />
+      </div>
+
+      <div class="row" style="margin-bottom: 0">
+        <label class="label">高危黑名单（始终拦截，支持正则，每行一条）</label>
+        <textarea
+          class="textarea"
+          style="min-height: 86px; font-family: ui-monospace, Consolas, monospace"
+          :value="config.approvalBlacklist"
+          @input="setField('approvalBlacklist', ($event.target as HTMLTextAreaElement).value)"
+        />
+      </div>
+    </div>
+  </div>
+</template>

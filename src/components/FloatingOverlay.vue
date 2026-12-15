@@ -31,7 +31,6 @@ const INTERVAL_OPTIONS = [
 ];
 
 const THINKING_OPTIONS = [
-  { level: 3, label: '极低' },
   { level: 1, label: '低' },
   { level: 4, label: '中' },
   { level: 2, label: '高' },
@@ -288,6 +287,54 @@ const fiveHourly = computed(() => snapshot.value.usage.data?.fiveHourly || null)
 const weekly = computed(() => snapshot.value.usage.data?.weekly || null);
 const r5 = computed(() => (typeof fiveHourly.value?.percentageUsed === 'number' ? fiveHourly.value.percentageUsed : null));
 const rw = computed(() => (typeof weekly.value?.percentageUsed === 'number' ? weekly.value.percentageUsed : null));
+
+const tpsData = computed(() => currentSession.value?.tps || null);
+
+const tpsChart = computed(() => {
+  const samples = tpsData.value?.samples || [];
+  if (samples.length === 0) return null;
+
+  const W = 280;
+  const H = 52;
+  const padX = 3;
+  const padY = 6;
+  const usableW = W - padX * 2;
+  const usableH = H - padY * 2;
+
+  const maxV = Math.max(...samples);
+  const minV = Math.min(...samples);
+  const lo = Math.max(0, minV - (maxV - minV) * 0.15);
+  const hi = Math.max(lo + 6, maxV + (maxV - minV) * 0.12);
+  const span = hi - lo;
+
+  const toY = (v: number) => padY + usableH - ((v - lo) / span) * usableH;
+
+  const pts =
+    samples.length === 1
+      ? [
+          { x: padX, y: toY(samples[0]) },
+          { x: W - padX, y: toY(samples[0]) },
+        ]
+      : samples.map((v, i) => ({
+          x: padX + (i / (samples.length - 1)) * usableW,
+          y: toY(v),
+        }));
+
+  let line = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+  for (let i = 1; i < pts.length; i++) {
+    const prev = pts[i - 1];
+    const cur = pts[i];
+    const midX = ((prev.x + cur.x) / 2).toFixed(1);
+    line += ` Q ${prev.x.toFixed(1)} ${prev.y.toFixed(1)}, ${midX} ${((prev.y + cur.y) / 2).toFixed(1)}`;
+  }
+  const last = pts[pts.length - 1];
+  line += ` L ${last.x.toFixed(1)} ${last.y.toFixed(1)}`;
+
+  const area = `${line} L ${last.x.toFixed(1)} ${H} L ${pts[0].x.toFixed(1)} ${H} Z`;
+  const avgY = tpsData.value?.avg ? toY(tpsData.value.avg) : null;
+
+  return { line, area, last, avgY };
+});
 
 const maxRoundsText = computed(() =>
   snapshot.value.config.maxRounds > 0 ? String(snapshot.value.config.maxRounds) : '∞'
@@ -764,18 +811,103 @@ function closeCard() {
                 class="gum-bar-fill"
                 :style="{
                   width: `${Math.min(100, Math.max(1.5, (currentSession.contextTokens / 1_000_000) * 100))}%`,
-                  backgroundColor: levelColor(currentSession.contextTokens / 1_000_000),
+                  backgroundColor:
+                    currentSession.contextTokens / 1_000_000 >= 0.6
+                      ? levelColor(currentSession.contextTokens / 1_000_000)
+                      : 'var(--accent)',
                 }"
               />
             </div>
             <div class="gum-pool-meta">
-              <span>已统计 {{ currentSession.contextTurns }} 轮可见对话</span>
+              <span>
+                {{
+                  currentSession.contextSource === 'network'
+                    ? `含思考与工具 · ${currentSession.contextTurns} 轮`
+                    : `仅可见 DOM · ${currentSession.contextTurns} 轮（刷新页更准）`
+                }}
+              </span>
               <span>{{ ((currentSession.contextTokens / 1_000_000) * 100).toFixed(1) }}%</span>
             </div>
           </div>
         </template>
         <div v-else-if="!snapshot.usage.error" class="gum-pool-meta" style="margin-bottom: 10px">
           正在加载用量数据…
+        </div>
+
+        <!-- Live Output TPS Sparkline -->
+        <div class="gum-tps-box">
+          <div class="gum-tps-head">
+            <span class="gum-tps-title">
+              <span
+                class="gum-dot"
+                :class="{ 'gum-dot-pulse': tpsData?.active }"
+                :style="{ backgroundColor: tpsData?.active ? 'var(--ok)' : 'var(--muted)' }"
+              />
+              <span>输出速度 (TPS)</span>
+            </span>
+            <span
+              class="gum-pool-pct"
+              :style="{ color: tpsData?.active ? 'var(--ok)' : 'var(--accent)' }"
+            >
+              {{ tpsData && tpsData.current > 0 ? `${tpsData.current.toFixed(1)} tok/s` : '-- tok/s' }}
+            </span>
+          </div>
+
+          <div class="gum-tps-svg-wrap">
+            <svg
+              v-if="tpsChart"
+              viewBox="0 0 280 52"
+              preserveAspectRatio="none"
+              style="width: 100%; height: 100%; display: block"
+            >
+              <defs>
+                <linearGradient id="gwaTpsGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop
+                    offset="0%"
+                    :stop-color="tpsData?.active ? 'var(--ok)' : 'var(--accent)'"
+                    stop-opacity="0.32"
+                  />
+                  <stop
+                    offset="100%"
+                    :stop-color="tpsData?.active ? 'var(--ok)' : 'var(--accent)'"
+                    stop-opacity="0.02"
+                  />
+                </linearGradient>
+              </defs>
+              <line
+                v-if="tpsChart.avgY !== null"
+                x1="0"
+                :y1="tpsChart.avgY"
+                x2="280"
+                :y2="tpsChart.avgY"
+                stroke="var(--hairline)"
+                stroke-width="1"
+                stroke-dasharray="3 3"
+              />
+              <path :d="tpsChart.area" fill="url(#gwaTpsGrad)" />
+              <path
+                :d="tpsChart.line"
+                fill="none"
+                :stroke="tpsData?.active ? 'var(--ok)' : 'var(--accent)'"
+                stroke-width="1.75"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+              <circle
+                :cx="tpsChart.last.x"
+                :cy="tpsChart.last.y"
+                r="2.8"
+                :fill="tpsData?.active ? 'var(--ok)' : 'var(--accent)'"
+              />
+            </svg>
+            <span v-else class="gum-tps-empty">等待模型输出时自动采集速度曲线…</span>
+          </div>
+
+          <div class="gum-tps-stats">
+            <span>最高 <strong>{{ tpsData && tpsData.max > 0 ? tpsData.max.toFixed(1) : '--' }}</strong></span>
+            <span>最低 <strong>{{ tpsData && tpsData.min > 0 ? tpsData.min.toFixed(1) : '--' }}</strong></span>
+            <span>均值 <strong>{{ tpsData && tpsData.avg > 0 ? tpsData.avg.toFixed(1) : '--' }}</strong> tok/s</span>
+          </div>
         </div>
 
         <div class="gum-divider" />
@@ -1003,27 +1135,26 @@ function closeCard() {
         <div class="card">
           <div class="section-title">
             <span>任务模式思考强度</span>
-            <span class="badge badge-muted">
-              {{ snapshot.thinking ? `锁定：${snapshot.thinking.label}` : '跟随默认' }}
+            <span class="status-inline">
+              <span class="gum-dot" style="width: 6px; height: 6px; background: var(--ok)" />
+              补丁运行中
             </span>
           </div>
-          <div style="display: flex; gap: 5px">
+          <div class="segmented" role="radiogroup" aria-label="任务模式思考强度">
             <button
               v-for="opt in THINKING_OPTIONS"
               :key="opt.level"
               type="button"
-              class="btn"
-              :class="snapshot.thinking?.level === opt.level ? 'btn-primary' : 'btn-ghost'"
-              style="flex: 1; padding: 6px 4px; font-size: 11.5px"
+              class="seg-item"
+              :class="{ active: snapshot.thinking?.level === opt.level }"
               @click="onSetThinking(opt.level)"
             >
               {{ opt.label }}
             </button>
             <button
               type="button"
-              class="btn"
-              :class="!snapshot.thinking ? 'btn-primary' : 'btn-ghost'"
-              style="padding: 6px 8px; font-size: 11.5px"
+              class="seg-item"
+              :class="{ active: !snapshot.thinking }"
               @click="onSetThinking(null)"
             >
               不锁
@@ -1031,35 +1162,37 @@ function closeCard() {
           </div>
         </div>
 
-        <div class="card" style="margin-bottom: 0">
-          <div class="section-title">
-            <span>页面增强与解锁</span>
+        <div class="group-label">页面增强</div>
+        <div class="card card-list" style="margin-bottom: 0">
+          <div class="inset-row">
+            <div class="setting-info">
+              <span class="setting-label">长对话防卡顿</span>
+              <span class="setting-desc">屏外消息按需渲染，降低超长对话内存占用</span>
+            </div>
             <button
               type="button"
-              class="btn"
-              :class="snapshot.config.longChatPerfOpt ? 'btn-ok' : 'btn-ghost'"
-              style="padding: 2px 8px; font-size: 11px"
+              role="switch"
+              class="ios-switch"
+              :aria-checked="snapshot.config.longChatPerfOpt"
+              aria-label="长对话防卡顿"
               @click="onUpdateConfig({ longChatPerfOpt: !snapshot.config.longChatPerfOpt })"
             >
-              长对话防卡顿：{{ snapshot.config.longChatPerfOpt ? '开' : '关' }}
+              <span class="ios-switch-thumb" />
             </button>
           </div>
-          <div style="display: flex; flex-direction: column; gap: 8px; font-size: 11.5px">
-            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
-              <span style="color: var(--muted)">任务模式思考等级补丁</span>
-              <span style="color: var(--ok); font-weight: 600">运行中</span>
+          <div class="inset-row">
+            <div class="setting-info">
+              <span class="setting-label">开发者模式</span>
+              <span class="setting-desc">快捷键 Ctrl+Alt+D</span>
             </div>
-            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
-              <span style="color: var(--muted)">开发者模式（Ctrl+Alt+D）</span>
-              <a
-                class="gum-link"
-                href="https://gemini.google.com/devmode?hl=en"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                打开 /devmode ↗
-              </a>
-            </div>
+            <a
+              class="gum-link"
+              href="https://gemini.google.com/devmode?hl=en"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              打开 /devmode ↗
+            </a>
           </div>
         </div>
       </template>

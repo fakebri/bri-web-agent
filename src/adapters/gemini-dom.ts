@@ -1,5 +1,5 @@
 import { SELECTORS } from './selectors';
-import { AgentConfig, DomObservation } from '../core/types';
+import { AgentConfig, DomObservation, TpsMetrics } from '../core/types';
 import { getNormalizedMcpList } from '../core/state-machine';
 
 export function isVisible(node: Element | null): node is HTMLElement {
@@ -811,8 +811,100 @@ export async function discoverAvailableMcps(): Promise<{
 }
 
 let cachedCtxSig = '';
-let cachedCtxRes = { tokens: 0, turns: 0 };
+let cachedCtxRes: { tokens: number; turns: number; source: 'network' | 'dom' } = {
+  tokens: 0,
+  turns: 0,
+  source: 'dom',
+};
 let cachedCtxAt = 0;
+
+const networkCtxByPath = new Map<string, { tokens: number; turns: number; updatedAt: number }>();
+let liveTps: TpsMetrics = {
+  current: 0,
+  max: 0,
+  min: 0,
+  avg: 0,
+  samples: [],
+  active: false,
+  updatedAt: 0,
+};
+let lastNetworkTpsAt = 0;
+
+// DOM-fallback TPS tracker (used only when no network stream telemetry arrives)
+let domTpsLastTokens = 0;
+let domTpsLastAt = 0;
+let domTpsWasGen = false;
+
+export function updateNetworkContext(pathname: string, tokens: number, turns: number): void {
+  if (!pathname || !Number.isFinite(tokens) || tokens <= 0) return;
+  const prev = networkCtxByPath.get(pathname);
+  networkCtxByPath.set(pathname, {
+    tokens: prev ? Math.max(prev.tokens, Math.round(tokens)) : Math.round(tokens),
+    turns: Math.max(prev?.turns || 0, Math.round(turns || 0)),
+    updatedAt: Date.now(),
+  });
+  cachedCtxAt = 0;
+}
+
+export function updateNetworkTps(next: Partial<TpsMetrics>): void {
+  if (!next || typeof next !== 'object') return;
+  lastNetworkTpsAt = Date.now();
+  liveTps = {
+    current: Number(next.current) || 0,
+    max: Number(next.max) || 0,
+    min: Number(next.min) || 0,
+    avg: Number(next.avg) || 0,
+    samples: Array.isArray(next.samples) ? next.samples.slice(-40) : liveTps.samples,
+    active: Boolean(next.active),
+    updatedAt: Number(next.updatedAt) || Date.now(),
+  };
+}
+
+function sampleDomTpsFallback(generating: boolean, latestText: string): void {
+  const now = Date.now();
+  // Defer to real network stream TPS if active/recent
+  if (now - lastNetworkTpsAt < 2500) return;
+
+  const curTok = estimateTextTokens(latestText);
+  if (generating) {
+    if (!domTpsWasGen) {
+      domTpsWasGen = true;
+      domTpsLastTokens = curTok;
+      domTpsLastAt = now;
+      liveTps = { ...liveTps, active: true, updatedAt: now };
+      return;
+    }
+    const dt = now - domTpsLastAt;
+    const delta = curTok - domTpsLastTokens;
+    if (delta > 0 && dt >= 450) {
+      const inst = Math.min(300, (delta * 1000) / dt);
+      const smoothed =
+        liveTps.current > 0 && liveTps.active ? liveTps.current * 0.4 + inst * 0.6 : inst;
+      const val = Math.round(smoothed * 10) / 10;
+      const samples = [...liveTps.samples, val].slice(-40);
+      const mx = Math.max(...samples);
+      const mn = Math.min(...samples);
+      const avg = samples.reduce((a, b) => a + b, 0) / samples.length;
+      liveTps = {
+        current: val,
+        max: Math.round(mx * 10) / 10,
+        min: Math.round(mn * 10) / 10,
+        avg: Math.round(avg * 10) / 10,
+        samples,
+        active: true,
+        updatedAt: now,
+      };
+      domTpsLastTokens = curTok;
+      domTpsLastAt = now;
+    } else if (curTok < domTpsLastTokens) {
+      domTpsLastTokens = curTok;
+      domTpsLastAt = now;
+    }
+  } else if (domTpsWasGen) {
+    domTpsWasGen = false;
+    liveTps = { ...liveTps, active: false, updatedAt: now };
+  }
+}
 
 function estimateTextTokens(text: string): number {
   if (!text) return 0;
@@ -836,58 +928,77 @@ function estimateTextTokens(text: string): number {
 function estimateConversationContext(latestCount: number, latestLen: number): {
   tokens: number;
   turns: number;
+  source: 'network' | 'dom';
 } {
-  const sig = `${location.pathname}:${latestCount}:${latestLen}`;
+  const net = networkCtxByPath.get(location.pathname);
+  const sig = `${location.pathname}:${latestCount}:${latestLen}:${net?.tokens || 0}`;
   const now = Date.now();
-  if (sig === cachedCtxSig && now - cachedCtxAt < 3000) {
+  if (sig === cachedCtxSig && now - cachedCtxAt < 2500) {
     return cachedCtxRes;
   }
 
   const root = document.querySelector(SELECTORS.chatRoot) || document.body;
-  if (!root) {
-    cachedCtxSig = sig;
-    cachedCtxAt = now;
-    cachedCtxRes = { tokens: 0, turns: 0 };
-    return cachedCtxRes;
-  }
+  let domTokens = 0;
+  let domTurns = latestCount;
 
-  let totalTokens = 0;
-  const userNodes = root.querySelectorAll('user-query, [data-test-id="user-query"]');
-  const seen = new Set<Element>();
-
-  for (const n of userNodes) {
-    if (seen.has(n)) continue;
-    seen.add(n);
-    totalTokens += estimateTextTokens(n.textContent || '');
-  }
-
-  const modelNodes = root.querySelectorAll(SELECTORS.modelResponseNodes);
-  for (const n of modelNodes) {
-    if (seen.has(n) || n.closest(SELECTORS.userQueryAncestor)) continue;
-    // Skip nested descendants if an ancestor model node was already counted
-    let parent = n.parentElement;
-    let nested = false;
-    while (parent && parent !== root) {
-      if (seen.has(parent)) {
-        nested = true;
-        break;
+  if (root) {
+    const containers = root.querySelectorAll('conversation-container, .conversation-container');
+    if (containers.length > 0) {
+      for (const c of containers) {
+        domTokens += estimateTextTokens(c.textContent || '');
       }
-      parent = parent.parentElement;
+      domTurns = Math.max(containers.length, latestCount);
+    } else {
+      const userNodes = root.querySelectorAll('user-query, [data-test-id="user-query"]');
+      const seen = new Set<Element>();
+      for (const n of userNodes) {
+        if (seen.has(n)) continue;
+        seen.add(n);
+        domTokens += estimateTextTokens(n.textContent || '');
+      }
+      const modelNodes = root.querySelectorAll(SELECTORS.modelResponseNodes);
+      for (const n of modelNodes) {
+        if (seen.has(n) || n.closest(SELECTORS.userQueryAncestor)) continue;
+        let parent = n.parentElement;
+        let nested = false;
+        while (parent && parent !== root) {
+          if (seen.has(parent)) {
+            nested = true;
+            break;
+          }
+          parent = parent.parentElement;
+        }
+        if (nested) continue;
+        seen.add(n);
+        domTokens += estimateTextTokens(n.textContent || '');
+      }
+      domTurns = Math.max(userNodes.length, latestCount);
     }
-    if (nested) continue;
-    seen.add(n);
-    totalTokens += estimateTextTokens(n.textContent || '');
   }
 
-  const turns = Math.max(userNodes.length, latestCount);
+  if (net && net.tokens > 0) {
+    cachedCtxRes = {
+      tokens: Math.max(net.tokens, domTokens),
+      turns: Math.max(net.turns, domTurns),
+      source: 'network',
+    };
+  } else {
+    cachedCtxRes = {
+      tokens: domTokens,
+      turns: domTurns,
+      source: 'dom',
+    };
+  }
+
   cachedCtxSig = sig;
   cachedCtxAt = now;
-  cachedCtxRes = { tokens: totalTokens, turns };
   return cachedCtxRes;
 }
 
 export function collectDomObservation(): DomObservation {
   const latest = getLatestModelResponseInfo();
+  const generating = isGenerating();
+  sampleDomTpsFallback(generating, latest.text);
   const err = detectErrorBanner();
   const approval = findActiveApprovalCard();
   const ctx = estimateConversationContext(latest.count, latest.text.length);
@@ -897,11 +1008,13 @@ export function collectDomObservation(): DomObservation {
     title: document.title || 'Gemini',
     url: location.href,
     isTaskMode: isInTaskMode(),
-    isGenerating: isGenerating(),
+    isGenerating: generating,
     latestResponseCount: latest.count,
     latestResponseText: latest.text,
     contextTokens: ctx.tokens,
     contextTurns: ctx.turns,
+    contextSource: ctx.source,
+    tps: { ...liveTps, samples: [...liveTps.samples] },
     errorBannerText: err.text,
     hasRetryButton: err.hasRetryButton,
     approvalPrompt: approval

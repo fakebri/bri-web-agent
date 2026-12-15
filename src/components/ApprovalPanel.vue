@@ -154,8 +154,7 @@ function addCustomMcp() {
       <span>自动附带 @ 工具</span>
       <button
         type="button"
-        class="btn btn-ghost"
-        style="padding: 2px 8px; font-size: 11px"
+        class="text-action-btn"
         :disabled="discoveringMcps"
         @click="emit('discoverMcps')"
       >
@@ -203,38 +202,44 @@ function addCustomMcp() {
       </button>
     </div>
 
-    <div style="margin-top: 8px; font-size: 11.5px; color: var(--muted)">
-      <label style="display: inline-flex; align-items: center; gap: 5px; cursor: pointer">
-        <input
-          type="checkbox"
-          :checked="config.autoPickMention"
-          @change="setField('autoPickMention', ($event.target as HTMLInputElement).checked)"
-        />
-        发送时自动点选 @ 下拉菜单（手打 / 语音 / Goal 全局生效）
-      </label>
+    <div class="setting-row setting-row-divider">
+      <div class="setting-info">
+        <span class="setting-label">自动点选 @ 下拉菜单</span>
+        <span class="setting-desc">手打、语音与 Goal 发送时全局生效</span>
+      </div>
+      <button
+        type="button"
+        role="switch"
+        class="ios-switch"
+        :aria-checked="config.autoPickMention"
+        aria-label="自动点选 @ 下拉菜单"
+        @click="setField('autoPickMention', !config.autoPickMention)"
+      >
+        <span class="ios-switch-thumb" />
+      </button>
     </div>
   </div>
 
   <!-- 2.5. Global Project Docs Auto-Load (AGENTS.md / CLAUDE.md) -->
   <div class="card">
-    <div class="section-title">
-      <span>项目规范自动加载</span>
+    <div class="setting-row">
+      <div class="setting-info">
+        <span class="setting-label" style="font-size: 12.5px; font-weight: 600">项目规范自动加载</span>
+        <span class="setting-desc">新对话首轮提示读取项目根目录规范文档（每段对话仅注入一次）</span>
+      </div>
       <button
         type="button"
-        class="btn"
-        :class="config.autoLoadProjectDocs ? 'btn-ok' : 'btn-ghost'"
-        style="padding: 2px 8px; font-size: 11px"
+        role="switch"
+        class="ios-switch"
+        :aria-checked="config.autoLoadProjectDocs"
+        aria-label="项目规范自动加载"
         @click="setField('autoLoadProjectDocs', !config.autoLoadProjectDocs)"
       >
-        {{ config.autoLoadProjectDocs ? '已开启' : '已关闭' }}
+        <span class="ios-switch-thumb" />
       </button>
     </div>
 
-    <div style="font-size: 11px; color: var(--muted); margin-bottom: 8px">
-      新对话首轮发送时自动提示模型先读取项目根目录规范文档（每段对话仅注入一次，支持手聊与 Goal）。
-    </div>
-
-    <div v-if="config.autoLoadProjectDocs" class="grid-2">
+    <div v-if="config.autoLoadProjectDocs" class="grid-2 setting-row-divider">
       <div>
         <label class="label">自动读取文档</label>
         <input
@@ -266,24 +271,24 @@ function addCustomMcp() {
 
   <!-- 3. Global MCP Auto-Approval Settings -->
   <div class="card">
-    <div class="section-title">
-      <span>MCP 工具调用自动审批</span>
+    <div class="setting-row">
+      <div class="setting-info">
+        <span class="setting-label" style="font-size: 12.5px; font-weight: 600">MCP 工具调用自动审批</span>
+        <span class="setting-desc">普通对话与任务模式全局生效，自动放行白名单工具</span>
+      </div>
       <button
         type="button"
-        class="btn"
-        :class="config.globalAutoApproval ? 'btn-ok' : 'btn-ghost'"
-        style="padding: 2px 8px; font-size: 11px"
+        role="switch"
+        class="ios-switch"
+        :aria-checked="config.globalAutoApproval"
+        aria-label="MCP 工具调用自动审批"
         @click="setField('globalAutoApproval', !config.globalAutoApproval)"
       >
-        {{ config.globalAutoApproval ? '全局已开启' : '全局已关闭' }}
+        <span class="ios-switch-thumb" />
       </button>
     </div>
 
-    <div style="font-size: 11px; color: var(--muted); margin-bottom: 10px">
-      开启后在普通对话与任务模式下均全局生效，无需开启 Goal 也能自动放行白名单工具。
-    </div>
-
-    <div class="row">
+    <div class="row setting-row-divider">
       <label class="label">审批策略</label>
       <select
         class="select"

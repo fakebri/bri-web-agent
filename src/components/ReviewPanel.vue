@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import type { TabSessionState } from '../core/types';
 
 const props = defineProps<{
@@ -13,6 +13,18 @@ const emit = defineEmits<{
 
 const steeringDraft = ref(props.session.steeringQueue || '');
 const rejectFeedback = ref('');
+
+const showSteering = computed(() => {
+  const st = props.session.status;
+  return (
+    st === 'waiting_gen' ||
+    st === 'cooldown' ||
+    st === 'waiting_approval' ||
+    st === 'waiting_quota' ||
+    st === 'paused' ||
+    Boolean(props.session.steeringQueue)
+  );
+});
 
 watch(
   () => props.session.steeringQueue,
@@ -87,8 +99,8 @@ function clearSteering() {
     </div>
   </div>
 
-  <!-- 3. Mid-Flight Steering (Always available while running or paused) -->
-  <div class="card">
+  <!-- 3. Mid-Flight Steering (Only shown while running or paused) -->
+  <div v-if="showSteering" class="card">
     <div class="section-title">
       <span>中途插话 / 下轮纠偏（Steering）</span>
       <span v-if="session.steeringQueue" class="badge badge-warn">已排队 · 下轮优先发出</span>

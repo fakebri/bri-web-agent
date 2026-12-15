@@ -7,6 +7,8 @@ import {
   findRetryButton,
   installGlobalSendInterceptor,
   switchToTaskMode,
+  updateNetworkContext,
+  updateNetworkTps,
 } from '../adapters/gemini-dom';
 import { installThinkingLevelGuard } from '../adapters/thinking-guard';
 import { parseUsageResponse } from '../adapters/usage-api';
@@ -150,6 +152,8 @@ export default defineContentScript({
       });
     }
 
+    let lastFastHeartbeatAt = 0;
+
     window.addEventListener('message', (event) => {
       if (event.source !== window) return;
       const data = event.data;
@@ -161,6 +165,16 @@ export default defineContentScript({
       } else if (data.kind === 'FETCH_USAGE_RESULT' && data.payload?.requestId) {
         const cb = pendingUsageRequests.get(String(data.payload.requestId));
         if (cb) cb(data.payload);
+      } else if (data.kind === 'CONTEXT_TELEMETRY' && data.payload) {
+        const p = data.payload;
+        updateNetworkContext(String(p.pathname || location.pathname), Number(p.tokens) || 0, Number(p.turns) || 0);
+      } else if (data.kind === 'TPS_UPDATE' && data.payload) {
+        updateNetworkTps(data.payload);
+        const now = Date.now();
+        if (now - lastFastHeartbeatAt >= 450) {
+          lastFastHeartbeatAt = now;
+          pushHeartbeat();
+        }
       }
     });
 

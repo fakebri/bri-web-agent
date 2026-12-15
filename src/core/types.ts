@@ -84,6 +84,16 @@ export interface TodoProgress {
   items: TodoItem[];
 }
 
+export interface TpsMetrics {
+  current: number;
+  max: number;
+  min: number;
+  avg: number;
+  samples: number[];
+  active: boolean;
+  updatedAt: number;
+}
+
 export interface TabSessionState {
   tabId: number;
   title: string;
@@ -113,6 +123,8 @@ export interface TabSessionState {
   todoProgress: TodoProgress | null;
   contextTokens: number;
   contextTurns: number;
+  contextSource: 'network' | 'dom';
+  tps: TpsMetrics;
   lastUpdatedAt: number;
   logs: LogEntry[];
 }
@@ -155,6 +167,8 @@ export interface DomObservation {
   latestResponseText: string;
   contextTokens: number;
   contextTurns: number;
+  contextSource: 'network' | 'dom';
+  tps: TpsMetrics;
   errorBannerText: string | null;
   hasRetryButton: boolean;
   approvalPrompt: {

@@ -475,6 +475,10 @@ export default defineBackground(() => {
     session.isTaskMode = obs.isTaskMode;
     session.contextTokens = obs.contextTokens || 0;
     session.contextTurns = obs.contextTurns || 0;
+    session.contextSource = obs.contextSource || 'dom';
+    if (obs.tps) {
+      session.tps = obs.tps;
+    }
     session.lastUpdatedAt = Date.now();
 
     if (pathChanged) {

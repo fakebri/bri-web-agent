@@ -1,29 +1,37 @@
 :host {
   all: initial;
-  --bg: rgba(24, 26, 29, 0.78);
-  --pill-bg: rgba(24, 26, 29, 0.6);
-  --pill-hover: rgba(36, 39, 44, 0.76);
-  --pill-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.12);
-  --surface: rgba(30, 32, 36, 0.72);
-  --surface-2: rgba(255, 255, 255, 0.065);
-  --border: rgba(255, 255, 255, 0.14);
+  --bg: rgba(22, 24, 28, 0.78);
+  --pill-bg: rgba(22, 24, 28, 0.64);
+  --pill-hover: rgba(34, 37, 43, 0.8);
+  --pill-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  --surface: rgba(255, 255, 255, 0.042);
+  --surface-2: rgba(255, 255, 255, 0.07);
+  --border: rgba(255, 255, 255, 0.12);
+  --hairline: rgba(255, 255, 255, 0.075);
   --text: #e8eaed;
   --muted: #9aa0a6;
   --accent: #8ab4f8;
   --accent-bg: rgba(138, 180, 248, 0.16);
   --ok: #81c995;
-  --ok-bg: rgba(129, 201, 149, 0.14);
+  --ok-bg: rgba(129, 201, 149, 0.15);
   --warn: #fdd663;
   --warn-bg: rgba(253, 214, 99, 0.14);
   --danger: #f28b82;
   --danger-bg: rgba(242, 139, 130, 0.18);
-  --track: rgba(255, 255, 255, 0.12);
-  --shadow: 0 8px 26px rgba(0, 0, 0, 0.34);
-  --pill-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
-  font-family: "Google Sans", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --switch-on: #66c785;
+  --switch-off: rgba(255, 255, 255, 0.16);
+  --seg-bg: rgba(255, 255, 255, 0.055);
+  --seg-active: rgba(138, 180, 248, 0.16);
+  --seg-active-border: rgba(138, 180, 248, 0.28);
+  --seg-active-text: #d2e3fc;
+  --track: rgba(255, 255, 255, 0.11);
+  --shadow: 0 16px 40px rgba(0, 0, 0, 0.44), 0 2px 8px rgba(0, 0, 0, 0.22);
+  --pill-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Google Sans", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
   font-size: 12px;
   line-height: 1.45;
   color: var(--text);
+  -webkit-font-smoothing: antialiased;
 }
 
 .gum-root {
@@ -39,26 +47,38 @@
 }
 
 .gum-root.gum-light {
-  --bg: rgba(255, 255, 255, 0.82);
-  --pill-bg: rgba(255, 255, 255, 0.66);
-  --pill-hover: rgba(255, 255, 255, 0.84);
-  --pill-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.78);
-  --surface: rgba(255, 255, 255, 0.78);
-  --surface-2: rgba(0, 0, 0, 0.045);
+  --bg: rgba(250, 251, 253, 0.86);
+  --pill-bg: rgba(255, 255, 255, 0.74);
+  --pill-hover: rgba(255, 255, 255, 0.92);
+  --pill-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --surface: rgba(0, 0, 0, 0.032);
+  --surface-2: rgba(0, 0, 0, 0.055);
   --border: rgba(0, 0, 0, 0.1);
-  --text: #1f1f1f;
+  --hairline: rgba(0, 0, 0, 0.068);
+  --text: #1c1d20;
   --muted: #5f6368;
   --accent: #1a73e8;
   --accent-bg: rgba(26, 115, 232, 0.12);
-  --ok: #188038;
-  --ok-bg: rgba(24, 128, 56, 0.12);
+  --ok: #1e8e3e;
+  --ok-bg: rgba(30, 142, 62, 0.12);
   --warn: #e37400;
   --warn-bg: rgba(227, 116, 0, 0.12);
   --danger: #d93025;
   --danger-bg: rgba(217, 48, 37, 0.12);
-  --track: rgba(0, 0, 0, 0.09);
-  --shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
-  --pill-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
+  --switch-on: #34a853;
+  --switch-off: rgba(0, 0, 0, 0.15);
+  --seg-bg: rgba(0, 0, 0, 0.05);
+  --seg-active: #ffffff;
+  --seg-active-border: rgba(26, 115, 232, 0.22);
+  --seg-active-text: #1a73e8;
+  --track: rgba(0, 0, 0, 0.085);
+  --shadow: 0 14px 36px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.06);
+  --pill-shadow: 0 4px 16px rgba(0, 0, 0, 0.09);
+}
+
+.gum-root.gum-light .select option {
+  background: #ffffff;
+  color: #1c1d20;
 }
 
 .gum-island-row {
@@ -80,8 +100,8 @@
   font-size: 12px;
   line-height: 1;
   box-shadow: var(--pill-shadow), var(--pill-highlight);
-  backdrop-filter: blur(18px) saturate(165%);
-  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
   cursor: grab;
   touch-action: none;
   animation: gum-pop-in 0.2s cubic-bezier(0.22, 1, 0.36, 1);
@@ -201,17 +221,17 @@
   max-width: calc(100vw - 24px);
   max-height: 78vh;
   overflow-y: auto;
-  border-radius: 16px;
+  border-radius: 18px;
   background: var(--bg);
   border: 1px solid var(--border);
   color: var(--text);
   box-shadow: var(--shadow), var(--pill-highlight);
-  backdrop-filter: blur(22px) saturate(165%);
-  -webkit-backdrop-filter: blur(22px) saturate(165%);
-  padding: 14px;
+  backdrop-filter: blur(28px) saturate(185%);
+  -webkit-backdrop-filter: blur(28px) saturate(185%);
+  padding: 13px;
   box-sizing: border-box;
   user-select: text;
-  transition: width 0.18s ease;
+  transition: width 0.18s cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 .gum-card.gum-card-approval {
@@ -277,31 +297,39 @@
 
 .gum-tabs {
   display: flex;
-  gap: 3px;
-  margin-bottom: 12px;
+  gap: 2px;
+  margin-bottom: 11px;
   padding: 3px;
   border-radius: 10px;
-  background: var(--surface-2);
+  background: var(--seg-bg);
 }
 
 .gum-tab {
-  flex: 1 0 auto;
+  flex: 1 1 0;
+  min-width: 0;
+  text-align: center;
   white-space: nowrap;
-  border: none;
-  border-radius: 7px;
-  padding: 5px 7px;
+  border: 1px solid transparent;
+  border-radius: 7.5px;
+  padding: 4.5px 4px;
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: 500;
   background: transparent;
   color: var(--muted);
   cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
+  transition: background 0.18s cubic-bezier(0.32, 0.72, 0, 1), border-color 0.18s ease, color 0.16s ease, box-shadow 0.18s ease;
+}
+
+.gum-tab:hover:not(.active) {
+  color: var(--text);
 }
 
 .gum-tab.active {
-  background: var(--bg);
-  color: var(--text);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+  background: var(--seg-active);
+  border-color: var(--seg-active-border);
+  color: var(--seg-active-text);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18), inset 0 0.5px 0 rgba(255, 255, 255, 0.12);
 }
 
 .gum-pool {
@@ -351,8 +379,62 @@
 
 .gum-divider {
   height: 1px;
-  background: var(--border);
+  background: var(--hairline);
   margin: 10px 0;
+}
+
+.gum-tps-box {
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: 11px;
+  padding: 9px 10px 8px;
+  margin-top: 10px;
+}
+
+.gum-tps-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.gum-tps-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.gum-tps-svg-wrap {
+  width: 100%;
+  height: 52px;
+  border-radius: 7px;
+  background: var(--surface-2);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gum-tps-empty {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.gum-tps-stats {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.gum-tps-stats strong {
+  color: var(--text);
+  font-weight: 600;
 }
 
 .gum-goal-strip {

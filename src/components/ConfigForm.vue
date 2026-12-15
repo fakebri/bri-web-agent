@@ -24,62 +24,103 @@ const advancedSummary = computed(() => {
 </script>
 
 <template>
-  <!-- 1. Compact High-Frequency Goal Controls -->
+  <!-- 1. Initial Goal Prompt -->
   <div class="card">
-    <div class="row">
-      <label class="label">初始目标 Prompt（留空则直接接管当前对话）</label>
-      <textarea
-        class="textarea"
-        style="min-height: 48px"
-        placeholder="例如：先给出实施方案并输出 [PLAN_READY] 等我确认，全部测试通过后再输出 [GOAL_DONE]"
-        :value="config.initialGoal"
-        @input="setField('initialGoal', ($event.target as HTMLTextAreaElement).value)"
-      />
-    </div>
+    <label class="label">初始目标 Prompt（留空则直接接管当前对话）</label>
+    <textarea
+      class="textarea"
+      style="min-height: 52px"
+      placeholder="例如：先给出实施方案并输出 [PLAN_READY] 等我确认，全部测试通过后再输出 [GOAL_DONE]"
+      :value="config.initialGoal"
+      @input="setField('initialGoal', ($event.target as HTMLTextAreaElement).value)"
+    />
+  </div>
 
-    <div class="toggle-chip-row">
+  <!-- 1.5. Execution Strategy (iOS Grouped Inset List with Switches) -->
+  <div class="group-label">执行策略</div>
+  <div class="card card-list">
+    <div class="inset-row">
+      <div class="setting-info">
+        <span class="setting-label">先出计划 (Plan)</span>
+        <span class="setting-desc">首轮只读调研并输出方案后暂停，等你确认再动手</span>
+      </div>
       <button
         type="button"
-        class="mcp-chip"
-        :class="{ active: config.planFirstMode }"
-        title="首轮只读调研并输出方案后自动暂停，等确认后再动手"
+        role="switch"
+        class="ios-switch"
+        :aria-checked="config.planFirstMode"
+        aria-label="先出计划 (Plan)"
         @click="setField('planFirstMode', !config.planFirstMode)"
       >
-        {{ config.planFirstMode ? '✓ ' : '' }}先出计划
+        <span class="ios-switch-thumb" />
       </button>
+    </div>
+
+    <div class="inset-row">
+      <div class="setting-info">
+        <span class="setting-label">主从并行 (Orchestrator)</span>
+        <span class="setting-desc">主 Agent 拆分子任务，派发多个子 Agent 并行处理</span>
+      </div>
       <button
         type="button"
-        class="mcp-chip"
-        :class="{ active: config.orchestratorParallelMode }"
-        title="主 Agent 拆分子任务并派发多个并行子 Agent 同时处理"
+        role="switch"
+        class="ios-switch"
+        :aria-checked="config.orchestratorParallelMode"
+        aria-label="主从并行 (Orchestrator)"
         @click="setField('orchestratorParallelMode', !config.orchestratorParallelMode)"
       >
-        {{ config.orchestratorParallelMode ? '✓ ' : '' }}主从并行
+        <span class="ios-switch-thumb" />
       </button>
+    </div>
+
+    <div class="inset-row">
+      <div class="setting-info">
+        <span class="setting-label">独立交叉验收 (Evaluator)</span>
+        <span class="setting-desc">完工前派发干净上下文的独立子 Agent 交叉审查</span>
+      </div>
       <button
         type="button"
-        class="mcp-chip"
-        :class="{ active: config.verificationGate }"
-        title="完工前强制派发干净上下文的独立子 Agent 交叉验收"
+        role="switch"
+        class="ios-switch"
+        :aria-checked="config.verificationGate"
+        aria-label="独立交叉验收 (Evaluator)"
         @click="setField('verificationGate', !config.verificationGate)"
       >
-        {{ config.verificationGate ? '✓ ' : '' }}独立交叉验收
+        <span class="ios-switch-thumb" />
       </button>
+    </div>
+
+    <div class="inset-row">
+      <div class="setting-info">
+        <span class="setting-label">完工人工验收</span>
+        <span class="setting-desc">检测到完成标记后暂停，等待你人工确认或打回</span>
+      </div>
       <button
         type="button"
-        class="mcp-chip"
-        :class="{ active: config.requireHumanReviewOnDone }"
+        role="switch"
+        class="ios-switch"
+        :aria-checked="config.requireHumanReviewOnDone"
+        aria-label="完工人工验收"
         @click="setField('requireHumanReviewOnDone', !config.requireHumanReviewOnDone)"
       >
-        {{ config.requireHumanReviewOnDone ? '✓ ' : '' }}完工人工验收
+        <span class="ios-switch-thumb" />
       </button>
+    </div>
+
+    <div class="inset-row">
+      <div class="setting-info">
+        <span class="setting-label">仅任务模式</span>
+        <span class="setting-desc">仅在 Gemini 任务模式下允许 Goal 自动续跑</span>
+      </div>
       <button
         type="button"
-        class="mcp-chip"
-        :class="{ active: config.taskModeOnly }"
+        role="switch"
+        class="ios-switch"
+        :aria-checked="config.taskModeOnly"
+        aria-label="仅任务模式"
         @click="setField('taskModeOnly', !config.taskModeOnly)"
       >
-        {{ config.taskModeOnly ? '✓ ' : '' }}仅任务模式
+        <span class="ios-switch-thumb" />
       </button>
     </div>
   </div>
@@ -182,22 +223,37 @@ const advancedSummary = computed(() => {
         </div>
       </div>
 
-      <div class="toggle-chip-row row">
+      <div class="setting-row setting-row-divider">
+        <div class="setting-info">
+          <span class="setting-label">额度重置自动续跑</span>
+          <span class="setting-desc">触达 5h 额度保护线后休眠，窗口重置自动唤醒</span>
+        </div>
         <button
           type="button"
-          class="mcp-chip"
-          :class="{ active: config.autoResumeOnQuotaReset }"
+          role="switch"
+          class="ios-switch"
+          :aria-checked="config.autoResumeOnQuotaReset"
+          aria-label="额度重置自动续跑"
           @click="setField('autoResumeOnQuotaReset', !config.autoResumeOnQuotaReset)"
         >
-          {{ config.autoResumeOnQuotaReset ? '✓ ' : '' }}额度重置自动续跑
+          <span class="ios-switch-thumb" />
         </button>
+      </div>
+
+      <div class="setting-row setting-row-divider" style="margin-bottom: 4px">
+        <div class="setting-info">
+          <span class="setting-label">系统通知</span>
+          <span class="setting-desc">待审批、待验收或异常熔断时弹出桌面提醒</span>
+        </div>
         <button
           type="button"
-          class="mcp-chip"
-          :class="{ active: config.desktopNotify }"
+          role="switch"
+          class="ios-switch"
+          :aria-checked="config.desktopNotify"
+          aria-label="系统通知"
           @click="setField('desktopNotify', !config.desktopNotify)"
         >
-          {{ config.desktopNotify ? '✓ ' : '' }}系统通知
+          <span class="ios-switch-thumb" />
         </button>
       </div>
 

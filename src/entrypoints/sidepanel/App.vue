@@ -106,7 +106,6 @@ function onUpdateConfig(patch: Partial<AgentConfig>) {
 }
 
 const THINKING_OPTIONS = [
-  { level: 3, label: '极低' },
   { level: 1, label: '低' },
   { level: 4, label: '中' },
   { level: 2, label: '高' },
@@ -182,52 +181,45 @@ async function onDiscoverMcps() {
     <div class="card">
       <div class="section-title">
         <span>任务模式思考强度</span>
-        <span class="badge badge-muted">
-          {{ snapshot.thinking ? `锁定：${snapshot.thinking.label}` : '跟随默认' }}
+        <span class="status-inline">
+          <span class="dot" style="width: 6px; height: 6px; background: var(--ok)" />
+          补丁运行中
         </span>
       </div>
-      <div style="display: flex; gap: 5px">
+      <div class="segmented" role="radiogroup" aria-label="任务模式思考强度">
         <button
           v-for="opt in THINKING_OPTIONS"
           :key="opt.level"
           type="button"
-          class="btn"
-          :class="snapshot.thinking?.level === opt.level ? 'btn-primary' : 'btn-ghost'"
-          style="flex: 1; padding: 5px 4px; font-size: 11.5px"
+          class="seg-item"
+          :class="{ active: snapshot.thinking?.level === opt.level }"
           @click="onSetThinking(opt.level)"
         >
           {{ opt.label }}
         </button>
         <button
           type="button"
-          class="btn"
-          :class="!snapshot.thinking ? 'btn-primary' : 'btn-ghost'"
-          style="padding: 5px 8px; font-size: 11.5px"
+          class="seg-item"
+          :class="{ active: !snapshot.thinking }"
           @click="onSetThinking(null)"
         >
           不锁
         </button>
       </div>
-      <div
-        style="
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          margin-top: 10px;
-          padding-top: 8px;
-          border-top: 1px solid var(--border);
-          font-size: 11.5px;
-        "
-      >
-        <span style="color: var(--muted)">长对话渲染优化（防卡顿）</span>
+      <div class="setting-row setting-row-divider">
+        <div class="setting-info">
+          <span class="setting-label">长对话防卡顿</span>
+          <span class="setting-desc">屏外历史消息按需渲染</span>
+        </div>
         <button
           type="button"
-          class="btn"
-          :class="snapshot.config.longChatPerfOpt ? 'btn-ok' : 'btn-ghost'"
-          style="padding: 2px 8px; font-size: 11px"
+          role="switch"
+          class="ios-switch"
+          :aria-checked="snapshot.config.longChatPerfOpt"
+          aria-label="长对话防卡顿"
           @click="onUpdateConfig({ longChatPerfOpt: !snapshot.config.longChatPerfOpt })"
         >
-          {{ snapshot.config.longChatPerfOpt ? '已开启' : '已关闭' }}
+          <span class="ios-switch-thumb" />
         </button>
       </div>
     </div>

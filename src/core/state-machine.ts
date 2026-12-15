@@ -88,6 +88,16 @@ export function createInitialSession(tabId: number, url = '', title = ''): TabSe
     todoProgress: null,
     contextTokens: 0,
     contextTurns: 0,
+    contextSource: 'dom',
+    tps: {
+      current: 0,
+      max: 0,
+      min: 0,
+      avg: 0,
+      samples: [],
+      active: false,
+      updatedAt: 0,
+    },
     lastUpdatedAt: Date.now(),
     logs: [],
   };

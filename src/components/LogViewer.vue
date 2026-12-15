@@ -31,8 +31,7 @@ function levelColor(level: LogEntry['level']): string {
       <button
         v-if="logs.length > 0"
         type="button"
-        class="btn btn-ghost"
-        style="padding: 2px 7px; font-size: 11px"
+        class="text-action-btn"
         @click.stop="emit('clear')"
       >
         清空

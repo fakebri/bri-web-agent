@@ -276,6 +276,340 @@ export default defineContentScript({
       } catch {}
     }
 
+    // ==================== 2.5. Network Context & Live TPS Telemetry ====================
+    const URL_OR_DATA_RE = /^(https?:\/\/|\/\/[a-z0-9.-]+\/|\/_\/BardChatUi\/|data:[a-z0-9/+.-]+;base64,)/i;
+    const OPAQUE_ID_RE = /^(?:(?:c|r|rc|boq)_[A-Za-z0-9_-]{6,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[A-Z0-9_]{3,48}|(?:zh|en)(?:-[A-Z]{2})?|wrb\.fr)$/i;
+    const BASE64_BLOB_RE = /^[A-Za-z0-9+/=_-]{28,}$/;
+
+    function estimateCleanTokens(text: string): number {
+      if (!text) return 0;
+      let cjk = 0;
+      let other = 0;
+      for (let i = 0; i < text.length; i++) {
+        const code = text.charCodeAt(i);
+        if (
+          (code >= 0x4e00 && code <= 0x9fff) ||
+          (code >= 0x3000 && code <= 0x303f) ||
+          (code >= 0xff00 && code <= 0xffef)
+        ) {
+          cjk++;
+        } else if (code > 32) {
+          other++;
+        }
+      }
+      return Math.ceil(cjk * 1.0 + other / 3.8);
+    }
+
+    function isMeaningfulContentString(s: string): boolean {
+      const t = s.trim();
+      if (t.length < 2) return false;
+      if (URL_OR_DATA_RE.test(t)) return false;
+      if (OPAQUE_ID_RE.test(t)) return false;
+      if (!/\s/.test(t) && BASE64_BLOB_RE.test(t)) return false;
+      if (t.length <= 14 && /^[a-z0-9_./:-]+$/i.test(t) && !/[\u4e00-\u9fff]/.test(t)) return false;
+      return true;
+    }
+
+    function extractStringsFromJson(root: unknown, out: string[], maxNodes = 22000): void {
+      const stack: unknown[] = [root];
+      let visited = 0;
+      while (stack.length > 0 && visited < maxNodes) {
+        const cur = stack.pop();
+        visited++;
+        if (typeof cur === 'string') {
+          const trimmed = cur.trim();
+          if (trimmed.length >= 2 && (trimmed[0] === '[' || trimmed[0] === '{')) {
+            try {
+              const nested = JSON.parse(trimmed);
+              if (nested && typeof nested === 'object') {
+                stack.push(nested);
+                continue;
+              }
+            } catch {}
+          }
+          if (isMeaningfulContentString(trimmed)) {
+            out.push(trimmed);
+          }
+        } else if (Array.isArray(cur)) {
+          for (let i = cur.length - 1; i >= 0; i--) {
+            if (cur[i] != null) stack.push(cur[i]);
+          }
+        } else if (cur && typeof cur === 'object') {
+          const vals = Object.values(cur as Record<string, unknown>);
+          for (let i = vals.length - 1; i >= 0; i--) {
+            if (vals[i] != null) stack.push(vals[i]);
+          }
+        }
+      }
+    }
+
+    function parseLengthPrefixedFrames(raw: string): unknown[] {
+      const frames: unknown[] = [];
+      const cleaned = raw.replace(/^\)\]\}'\s*/, '');
+      const lines = cleaned.split('\n');
+      for (const line of lines) {
+        const t = line.trim();
+        if (!t || (t[0] !== '[' && t[0] !== '{')) continue;
+        try {
+          frames.push(JSON.parse(t));
+        } catch {}
+      }
+      return frames;
+    }
+
+    const convContextMap = new Map<string, { tokens: number; turns: number }>();
+    const tpsState = {
+      current: 0,
+      max: 0,
+      min: 0,
+      avg: 0,
+      samples: [] as number[],
+      active: false,
+      updatedAt: 0,
+    };
+
+    function emitTps() {
+      postToIsolated('TPS_UPDATE', {
+        current: tpsState.current,
+        max: tpsState.max,
+        min: tpsState.min,
+        avg: tpsState.avg,
+        samples: tpsState.samples.slice(-40),
+        active: tpsState.active,
+        updatedAt: tpsState.updatedAt,
+      });
+    }
+
+    function recordTpsSample(rawTps: number) {
+      if (!Number.isFinite(rawTps) || rawTps <= 0.2) return;
+      const clamped = Math.min(450, rawTps);
+      const smoothed =
+        tpsState.current > 0 && tpsState.active
+          ? tpsState.current * 0.35 + clamped * 0.65
+          : clamped;
+      const val = Math.round(smoothed * 10) / 10;
+      tpsState.current = val;
+      tpsState.samples.push(val);
+      if (tpsState.samples.length > 40) {
+        tpsState.samples.shift();
+      }
+      let mx = 0;
+      let mn = Infinity;
+      let sum = 0;
+      for (const s of tpsState.samples) {
+        if (s > mx) mx = s;
+        if (s < mn) mn = s;
+        sum += s;
+      }
+      tpsState.max = Math.round(mx * 10) / 10;
+      tpsState.min = mn === Infinity ? 0 : Math.round(mn * 10) / 10;
+      tpsState.avg = Math.round((sum / tpsState.samples.length) * 10) / 10;
+      tpsState.updatedAt = Date.now();
+      emitTps();
+    }
+
+    function emitContext(pathname: string, tokens: number, turns: number) {
+      postToIsolated('CONTEXT_TELEMETRY', {
+        pathname,
+        tokens: Math.max(0, Math.round(tokens)),
+        turns: Math.max(0, Math.round(turns)),
+        source: 'network',
+      });
+    }
+
+    function isStreamEndpoint(url: string): boolean {
+      return (
+        url.includes('StreamGenerate') ||
+        url.includes('BardFrontendService') ||
+        (url.includes('/_/BardChatUi/') && /stream/i.test(url))
+      );
+    }
+
+    function isHistoryEndpoint(url: string, body?: unknown): boolean {
+      if (url.includes('xsrfToken') || url.includes('otAQ7b') || url.includes('GEMINI_USAGE')) {
+        return false;
+      }
+      if (url.includes('hNvQHb')) return true;
+      if (typeof body === 'string' && body.includes('hNvQHb')) return true;
+      if (body instanceof URLSearchParams && body.toString().includes('hNvQHb')) return true;
+      if (
+        url.includes('/_/BardChatUi/graphql/') &&
+        !url.includes('executeQuery')
+      ) {
+        return true;
+      }
+      return false;
+    }
+
+    function estimateRequestBodyTokens(body: unknown): number {
+      try {
+        let str = '';
+        if (typeof body === 'string') str = body;
+        else if (body instanceof URLSearchParams) str = body.toString();
+        if (!str) return 0;
+        const decoded = str.includes('%') ? decodeURIComponent(str.replace(/\+/g, ' ')) : str;
+        const fReqIdx = decoded.indexOf('f.req=');
+        const payload = fReqIdx !== -1 ? decoded.slice(fReqIdx + 6) : decoded;
+        const frames = parseLengthPrefixedFrames(payload);
+        const strs: string[] = [];
+        for (const f of frames) extractStringsFromJson(f, strs, 4000);
+        const uniq = new Set(strs);
+        let tok = 0;
+        for (const s of uniq) tok += estimateCleanTokens(s);
+        return tok;
+      } catch {
+        return 0;
+      }
+    }
+
+    class StreamTelemetryTracker {
+      private pathname: string;
+      private promptTokens: number;
+      private baseTokens: number;
+      private baseTurns: number;
+      private segments: { text: string; tokens: number }[] = [];
+      private foldedTokens = 0;
+      private lastTotalTokens = 0;
+      private lastSampleAt = Date.now();
+      private parsedOffset = 0;
+      private ended = false;
+
+      constructor(pathname: string, promptTokens: number) {
+        this.pathname = pathname;
+        this.promptTokens = promptTokens;
+        const prev = convContextMap.get(pathname) || { tokens: 0, turns: 0 };
+        this.baseTokens = prev.tokens;
+        this.baseTurns = prev.turns;
+        tpsState.active = true;
+        tpsState.updatedAt = Date.now();
+        emitTps();
+      }
+
+      private ingestStrings(strings: string[]) {
+        for (const s of strings) {
+          let handled = false;
+          for (let i = this.segments.length - 1; i >= 0; i--) {
+            const seg = this.segments[i];
+            if (seg.text === s || seg.text.startsWith(s)) {
+              handled = true;
+              break;
+            }
+            if (seg.text.length >= 6 && s.startsWith(seg.text)) {
+              seg.text = s;
+              seg.tokens = estimateCleanTokens(s);
+              handled = true;
+              break;
+            }
+          }
+          if (!handled) {
+            this.segments.push({ text: s, tokens: estimateCleanTokens(s) });
+            if (this.segments.length > 350) {
+              const old = this.segments.shift();
+              if (old) this.foldedTokens += old.tokens;
+            }
+          }
+        }
+      }
+
+      private getTotalStreamTokens(): number {
+        let sum = this.foldedTokens;
+        for (const seg of this.segments) sum += seg.tokens;
+        return sum;
+      }
+
+      feedTextChunk(deltaText: string) {
+        if (this.ended || !deltaText) return;
+        const frames = parseLengthPrefixedFrames(deltaText);
+        if (frames.length === 0) return;
+        const strs: string[] = [];
+        for (const f of frames) extractStringsFromJson(f, strs, 10000);
+        if (strs.length === 0) return;
+
+        this.ingestStrings(strs);
+        const total = this.getTotalStreamTokens();
+        const now = Date.now();
+        const dt = now - this.lastSampleAt;
+        const deltaTok = total - this.lastTotalTokens;
+
+        if (deltaTok > 0 && dt >= 350) {
+          const rate = (deltaTok * 1000) / dt;
+          this.lastTotalTokens = total;
+          this.lastSampleAt = now;
+          recordTpsSample(rate);
+          emitContext(
+            this.pathname,
+            this.baseTokens + this.promptTokens + total,
+            this.baseTurns + 1
+          );
+        }
+      }
+
+      feedFullResponseText(fullText: string) {
+        if (this.ended || !fullText || fullText.length <= this.parsedOffset) return;
+        const slice = fullText.slice(this.parsedOffset);
+        const lastNl = slice.lastIndexOf('\n');
+        if (lastNl <= 0) return;
+        this.parsedOffset += lastNl + 1;
+        this.feedTextChunk(slice.slice(0, lastNl + 1));
+      }
+
+      finish(remainingText?: string) {
+        if (this.ended) return;
+        if (remainingText && remainingText.length > this.parsedOffset) {
+          this.feedTextChunk(remainingText.slice(this.parsedOffset));
+        }
+        const total = this.getTotalStreamTokens();
+        const now = Date.now();
+        const dt = Math.max(250, now - this.lastSampleAt);
+        const deltaTok = total - this.lastTotalTokens;
+        if (deltaTok >= 2) {
+          recordTpsSample((deltaTok * 1000) / dt);
+        }
+        this.ended = true;
+        tpsState.active = false;
+        tpsState.updatedAt = Date.now();
+        emitTps();
+
+        const finalTokens = this.baseTokens + this.promptTokens + total;
+        const finalTurns = this.baseTurns + (total > 0 ? 1 : 0);
+        if (total > 0) {
+          convContextMap.set(this.pathname, { tokens: finalTokens, turns: finalTurns });
+          emitContext(this.pathname, finalTokens, finalTurns);
+        }
+      }
+    }
+
+    function processHistoryResponse(rawText: string) {
+      if (!rawText || rawText.length < 1200) return;
+      try {
+        const frames = parseLengthPrefixedFrames(rawText);
+        if (frames.length === 0) return;
+        const strs: string[] = [];
+        for (const f of frames) extractStringsFromJson(f, strs, 30000);
+        if (strs.length === 0) return;
+        const uniq = new Set(strs);
+        let tokens = 0;
+        for (const s of uniq) tokens += estimateCleanTokens(s);
+        if (tokens < 20) return;
+
+        // Estimate turn count from unique response IDs (r_xxxx)
+        const turnIds = new Set<string>();
+        const idRe = /"r_[A-Za-z0-9_-]{8,}"/g;
+        let m: RegExpExecArray | null;
+        while ((m = idRe.exec(rawText)) !== null) {
+          turnIds.add(m[0]);
+          if (turnIds.size > 500) break;
+        }
+
+        const path = location.pathname;
+        const prev = convContextMap.get(path);
+        const nextTokens = prev ? Math.max(prev.tokens, tokens) : tokens;
+        const nextTurns = Math.max(prev?.turns || 0, turnIds.size);
+        convContextMap.set(path, { tokens: nextTokens, turns: nextTurns });
+        emitContext(path, nextTokens, nextTurns);
+      } catch {}
+    }
+
     // Hook fetch
     const origFetch = window.fetch;
     if (typeof origFetch === 'function') {
@@ -284,6 +618,47 @@ export default defineContentScript({
         const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url || '';
         const body = init?.body;
         const res = await origFetch.apply(this, arguments as any);
+
+        // Passive telemetry capture (never blocks or alters the returned Response)
+        try {
+          if (res.ok && isStreamEndpoint(url) && res.body) {
+            const clone = res.clone();
+            const promptTok = estimateRequestBodyTokens(body);
+            const tracker = new StreamTelemetryTracker(location.pathname, promptTok);
+            void (async () => {
+              const reader = clone.body?.getReader();
+              if (!reader) {
+                tracker.finish();
+                return;
+              }
+              const decoder = new TextDecoder();
+              let pending = '';
+              try {
+                while (true) {
+                  const { done, value } = await reader.read();
+                  if (done) break;
+                  pending += decoder.decode(value, { stream: true });
+                  const lastNl = pending.lastIndexOf('\n');
+                  if (lastNl > 0) {
+                    tracker.feedTextChunk(pending.slice(0, lastNl + 1));
+                    pending = pending.slice(lastNl + 1);
+                  }
+                }
+                pending += decoder.decode();
+                tracker.finish(pending);
+              } catch {
+                tracker.finish(pending);
+              }
+            })();
+          } else if (res.ok && isHistoryEndpoint(url, body)) {
+            const clone = res.clone();
+            void clone
+              .text()
+              .then((t) => processHistoryResponse(t))
+              .catch(() => {});
+          }
+        } catch {}
+
         if (!isOtAQ7bTarget(url, body)) return res;
 
         try {
@@ -345,6 +720,46 @@ export default defineContentScript({
         const state = xhrState.get(this);
         if (state && !state.isTarget && isOtAQ7bTarget(state.url, body)) {
           state.isTarget = true;
+        }
+
+        // Passive XHR telemetry for StreamGenerate & conversation history
+        if (state && !state.isTarget) {
+          const xhr = this;
+          try {
+            if (isStreamEndpoint(state.url)) {
+              const promptTok = estimateRequestBodyTokens(body);
+              const tracker = new StreamTelemetryTracker(location.pathname, promptTok);
+              origAddEventListener.call(xhr, 'progress', () => {
+                try {
+                  if (xhr.responseType === '' || xhr.responseType === 'text') {
+                    const txt = origResponseTextDesc?.get ? origResponseTextDesc.get.call(xhr) : '';
+                    if (txt) tracker.feedFullResponseText(txt);
+                  }
+                } catch {}
+              });
+              origAddEventListener.call(xhr, 'loadend', () => {
+                try {
+                  const txt =
+                    (xhr.responseType === '' || xhr.responseType === 'text') &&
+                    origResponseTextDesc?.get
+                      ? origResponseTextDesc.get.call(xhr)
+                      : '';
+                  tracker.finish(txt || undefined);
+                } catch {
+                  tracker.finish();
+                }
+              });
+            } else if (isHistoryEndpoint(state.url, body)) {
+              origAddEventListener.call(xhr, 'load', () => {
+                try {
+                  if (xhr.status >= 200 && xhr.status < 300 && (xhr.responseType === '' || xhr.responseType === 'text')) {
+                    const txt = origResponseTextDesc?.get ? origResponseTextDesc.get.call(xhr) : '';
+                    if (txt) processHistoryResponse(txt);
+                  }
+                } catch {}
+              });
+            }
+          } catch {}
         }
 
         if (state && state.isTarget) {

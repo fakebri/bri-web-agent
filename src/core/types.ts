@@ -282,6 +282,8 @@ export interface DomObservation {
   latestResponseCount: number;
   latestResponseText: string;
   latestSignalText?: string;
+  /** Heartbeat optimisation: text omitted because it is identical to the previous heartbeat. */
+  textUnchanged?: boolean;
   contextTokens: number;
   contextTurns: number;
   contextSource: 'network' | 'dom';

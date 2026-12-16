@@ -26,6 +26,7 @@
   "devDependencies": {
     "@types/chrome": "^0.0.287",
     "@wxt-dev/module-vue": "^1.0.2",
+    "happy-dom": "^21.0.4",
     "typescript": "^5.7.2",
     "vue-tsc": "^2.2.0",
     "wxt": "^0.19.24"

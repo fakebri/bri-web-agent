@@ -17,7 +17,10 @@ importers:
         version: 0.0.287
       '@wxt-dev/module-vue':
         specifier: ^1.0.2
-        version: 1.0.3(vite@6.4.6(@types/node@26.6.12)(jiti@2.7.0))(vue@3.5.47(typescript@5.9.3))(wxt@0.19.29(@types/node@26.6.12)(rollup@4.71.0))
+        version: 1.0.3(vite@6.4.6(@types/node@26.6.12)(jiti@2.7.0))(vue@3.5.47(typescript@5.9.3))(wxt@0.19.29(@types/chrome@0.0.287)(@types/node@26.6.12)(rollup@4.71.0))
+      happy-dom:
+        specifier: ^21.0.4
+        version: 21.0.4
       typescript:
         specifier: ^5.7.2
         version: 5.9.3
@@ -26,7 +29,7 @@ importers:
         version: 2.2.12(typescript@5.9.3)
       wxt:
         specifier: ^0.19.24
-        version: 0.19.29(@types/node@26.6.12)(rollup@4.71.0)
+        version: 0.19.29(@types/chrome@0.0.287)(@types/node@26.6.12)(rollup@4.71.0)
 
 packages:
 
@@ -419,9 +422,6 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@types/chrome@0.0.280':
-    resolution: {integrity: sha512-AotSmZrL9bcZDDmSI1D9dE7PGbhOur5L0cKxXd7IqbVizQWCY4gcvupPUVsQ4FfDj3V2tt/iOpomT9EY0s+w1g==}
-
   '@types/chrome@0.0.287':
     resolution: {integrity: sha512-wWhBNPNXZHwycHKNYnexUcpSbrihVZu++0rdp6GEk5ZgAglenLx+RwdEouh6FrHS0XQiOxSd62yaujM1OoQlZQ==}
 
@@ -445,6 +445,12 @@ packages:
 
   '@types/webextension-polyfill@0.12.6':
     resolution: {integrity: sha512-XTNQSGiQaipt1iocbpHSjYHd+Ujcya+K5H4H2uH7JwycReTFixoYqGWIKih2Ec072NuEW2lAyXRDYmlEx00+cw==}
+
+  '@types/whatwg-mimetype@3.0.2':
+    resolution: {integrity: sha512-c2AKvDT8ToxLIOUlN51gTiHXflsfIFisS4pO7pDPoKouJCESkhZnEy623gwP9laCy5lnLDAw1vAzu2vM2YLOrA==}
+
+  '@types/ws@8.18.2':
+    resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
 
   '@vitejs/plugin-vue@6.1.1':
     resolution: {integrity: sha512-ESHe2nVa454xILK3YHLF0NCbtk6CMib3VdxAcGuyis1P6amD5WtTxkPXrQc6s6NtGzqz/Nf9aNA22wJJA8rK7g==}
@@ -615,6 +621,10 @@ packages:
 
   buffer-from@1.1.2:
     resolution: {integrity: sha512-E+XQCRwSbaaiChtv6k6Dwgc+bx+Bs6vuKJHHl5kox/BaKbhiXzqQOwK4cO22yElGp2OCmjwVhT3HmxgyPGnJfQ==}
+
+  buffer-image-size@0.6.4:
+    resolution: {integrity: sha512-nEh+kZOPY1w+gcCMobZ6ETUp9WfibndnosbpwB1iJk/8Gt5ZF2bhS6+B6bPYz424KtwsR6Rflc3tCz1/ghX2dQ==}
+    engines: {node: '>=4.0'}
 
   bundle-name@4.1.1:
     resolution: {integrity: sha512-DdH81/zPLVS11EUgWq3tEu/xn+EzljlMYooDNdzWEnFha3R3NBMpMV1UqYIpjYHV/SgpFKMIX1Oh7o06SjM/oA==}
@@ -1017,6 +1027,10 @@ packages:
 
   growly@1.3.0:
     resolution: {integrity: sha512-+xGQY0YyAWCnqy7Cd++hc2JqMYzlm0dG30Jd0beaA64sROr8C4nt8Yc9V5Ro3avlSUDTN0ulqP/VBKi1/lLygw==}
+
+  happy-dom@21.0.4:
+    resolution: {integrity: sha512-tFm+GaLBgo6o0awHnvHaNoraVo27qJ+2tZEtZ+cIa08hXbeitrxAJajLI05hsUy/2/YTKcUjQYzHe5mCcraLBw==}
+    engines: {node: '>=20.0.0'}
 
   he@1.2.0:
     resolution: {integrity: sha512-F/1DnUGPopORZi0ni+CvrCgHQ5FyEAHRLSApuYWMmrbSwoN2Mn/7k+Gl38gJnR7yyDZk6WLXwiGod1JOWNDKGw==}
@@ -1846,6 +1860,10 @@ packages:
   webpack-virtual-modules@0.6.2:
     resolution: {integrity: sha512-66/V2i5hQanC51vBQKPH4aI8NMAcBW59FVBs+rC7eGHupMyfn34q7rZIE+ETlJ+XTevqfUhVVBgSUNSW2flEUQ==}
 
+  whatwg-mimetype@3.0.0:
+    resolution: {integrity: sha512-nt+N2dzIutVRxARx1nghPKGv1xHikU7HKdfafKkLNLindmPU/ch3U31NOCGGA/dmPcmb1VlofO0vnKAcsm0o/Q==}
+    engines: {node: '>=12'}
+
   when-exit@2.1.5:
     resolution: {integrity: sha512-VGkKJ564kzt6Ms1dbgPP/yuIoQCrsFAnRbptpC5wOEsDaNsbCB2bnfnaA8i/vRs5tjUSEOtIuvl9/MyVsvQZCg==}
 
@@ -1875,6 +1893,18 @@ packages:
   wrap-ansi@9.0.2:
     resolution: {integrity: sha512-42AtmgqjV+X1VpdOfyTGOYRi0/zsoLqtXQckTmqTeybT+BDIbM/Guxo7x3pE2vtpr1ok6xRqM9OpBe+Jyoqyww==}
     engines: {node: '>=18'}
+
+  ws@8.23.2:
+    resolution: {integrity: sha512-k8Zc7HsqpROHbKpQHKLrwhmxCjtQjinQaM0+9KTmMvwl+kKvLKS3DZWvJYcBVcc1bRX0lo9T0zgVwmmclQ9V7g==}
+    engines: {node: '>=10.0.0'}
+    peerDependencies:
+      bufferutil: ^4.0.1
+      utf-8-validate: '>=5.0.2'
+    peerDependenciesMeta:
+      bufferutil:
+        optional: true
+      utf-8-validate:
+        optional: true
 
   wsl-utils@0.1.0:
     resolution: {integrity: sha512-h3Fbisa2nKGPxCpm89Hk33lBLsnaGBvctQopaBSOW/uIs6FTe1ATyAnKFJrzVs9vpGdsTe73WF3V4lIsk4Gacw==}
@@ -2167,11 +2197,6 @@ snapshots:
   '@rollup/rollup-win32-x64-msvc@4.71.0':
     optional: true
 
-  '@types/chrome@0.0.280':
-    dependencies:
-      '@types/filesystem': 0.0.36
-      '@types/har-format': 1.2.16
-
   '@types/chrome@0.0.287':
     dependencies:
       '@types/filesystem': 0.0.36
@@ -2194,6 +2219,12 @@ snapshots:
       undici-types: 8.9.0
 
   '@types/webextension-polyfill@0.12.6': {}
+
+  '@types/whatwg-mimetype@3.0.2': {}
+
+  '@types/ws@8.18.2':
+    dependencies:
+      '@types/node': 26.6.12
 
   '@vitejs/plugin-vue@6.1.1(vite@6.4.6(@types/node@26.6.12)(jiti@2.7.0))(vue@3.5.47(typescript@5.9.3))':
     dependencies:
@@ -2302,10 +2333,10 @@ snapshots:
     dependencies:
       '@types/har-format': 1.2.16
 
-  '@wxt-dev/module-vue@1.0.3(vite@6.4.6(@types/node@26.6.12)(jiti@2.7.0))(vue@3.5.47(typescript@5.9.3))(wxt@0.19.29(@types/node@26.6.12)(rollup@4.71.0))':
+  '@wxt-dev/module-vue@1.0.3(vite@6.4.6(@types/node@26.6.12)(jiti@2.7.0))(vue@3.5.47(typescript@5.9.3))(wxt@0.19.29(@types/chrome@0.0.287)(@types/node@26.6.12)(rollup@4.71.0))':
     dependencies:
       '@vitejs/plugin-vue': 6.1.1(vite@6.4.6(@types/node@26.6.12)(jiti@2.7.0))(vue@3.5.47(typescript@5.9.3))
-      wxt: 0.19.29(@types/node@26.6.12)(rollup@4.71.0)
+      wxt: 0.19.29(@types/chrome@0.0.287)(@types/node@26.6.12)(rollup@4.71.0)
     transitivePeerDependencies:
       - vite
       - vue
@@ -2393,6 +2424,10 @@ snapshots:
       fill-range: 7.1.1
 
   buffer-from@1.1.2: {}
+
+  buffer-image-size@0.6.4:
+    dependencies:
+      '@types/node': 26.6.12
 
   bundle-name@4.1.1:
     dependencies:
@@ -2781,6 +2816,19 @@ snapshots:
   graceful-readlink@1.0.1: {}
 
   growly@1.3.0: {}
+
+  happy-dom@21.0.4:
+    dependencies:
+      '@types/node': 26.6.12
+      '@types/whatwg-mimetype': 3.0.2
+      '@types/ws': 8.18.2
+      buffer-image-size: 0.6.4
+      entities: 7.0.1
+      whatwg-mimetype: 3.0.0
+      ws: 8.23.2
+    transitivePeerDependencies:
+      - bufferutil
+      - utf-8-validate
 
   he@1.2.0: {}
 
@@ -3614,6 +3662,8 @@ snapshots:
 
   webpack-virtual-modules@0.6.2: {}
 
+  whatwg-mimetype@3.0.0: {}
+
   when-exit@2.1.5: {}
 
   when@3.7.7: {}
@@ -3645,15 +3695,16 @@ snapshots:
       string-width: 7.2.0
       strip-ansi: 7.2.0
 
+  ws@8.23.2: {}
+
   wsl-utils@0.1.0:
     dependencies:
       is-wsl: 3.1.1
 
-  wxt@0.19.29(@types/node@26.6.12)(rollup@4.71.0):
+  wxt@0.19.29(@types/chrome@0.0.287)(@types/node@26.6.12)(rollup@4.71.0):
     dependencies:
       '@1natsu/wait-element': 4.2.0
       '@aklinker1/rollup-plugin-visualizer': 5.12.0(rollup@4.71.0)
-      '@types/chrome': 0.0.280
       '@types/webextension-polyfill': 0.12.6
       '@webext-core/fake-browser': 1.5.2
       '@webext-core/isolated-element': 1.1.5
@@ -3699,6 +3750,8 @@ snapshots:
       vite-node: 3.2.4(@types/node@26.6.12)(jiti@2.7.0)
       web-ext-run: 0.2.4
       webextension-polyfill: 0.12.0
+    optionalDependencies:
+      '@types/chrome': 0.0.287
     transitivePeerDependencies:
       - '@types/node'
       - canvas

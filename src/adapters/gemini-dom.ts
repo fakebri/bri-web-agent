@@ -1,5 +1,5 @@
 import { SELECTORS } from './selectors';
-import { AgentConfig, DomObservation, TpsMetrics } from '../core/types';
+import type { AgentConfig, DomObservation, TpsMetrics } from '../core/types';
 import {
   detectSubagentWaitFromTurnTexts,
   getNormalizedMcpList,
@@ -189,20 +189,28 @@ export function getLatestModelResponseInfo(): {
   count: number;
   text: string;
   signalText: string;
-  prevText: string;
+  /** Lazily reads the previous turn's text (layout-heavy innerText; only needed occasionally). */
+  getPrevText: () => string;
 } {
   const root = document.querySelector(SELECTORS.chatRoot) || document.body;
-  if (!root) return { count: 0, text: '', signalText: '', prevText: '' };
+  const empty = { count: 0, text: '', signalText: '', getPrevText: () => '' };
+  if (!root) return empty;
 
   const topNodes = collectTopLevelModelResponseNodes(root);
-  if (topNodes.length === 0) return { count: 0, text: '', signalText: '', prevText: '' };
+  if (topNodes.length === 0) return empty;
 
   // Bind strictly to the latest top-level turn node (O(1) single .innerText read, prevents
   // falling back to turn N's completion keyword when turn N+1 mounts an empty skeleton node)
   const latestNode = topNodes[topNodes.length - 1];
   const latestText = (latestNode.innerText || latestNode.textContent || '').trim();
   const prevNode = topNodes.length >= 2 ? topNodes[topNodes.length - 2] : null;
-  const prevText = prevNode ? (prevNode.innerText || prevNode.textContent || '').trim() : '';
+  let prevCache: string | null = null;
+  const getPrevText = () => {
+    if (prevCache === null) {
+      prevCache = prevNode ? (prevNode.innerText || prevNode.textContent || '').trim() : '';
+    }
+    return prevCache;
+  };
 
   // Strip rendered <pre> fenced code blocks from signalText so code samples never false-trigger control tokens
   let signalText = latestText;
@@ -216,7 +224,7 @@ export function getLatestModelResponseInfo(): {
     }
   }
 
-  return { count: topNodes.length, text: latestText, signalText, prevText };
+  return { count: topNodes.length, text: latestText, signalText, getPrevText };
 }
 
 // ==================== Error & Retry Detection ====================
@@ -1125,7 +1133,16 @@ function estimateConversationContext(latestCount: number, latestLen: number): {
 const SUBAGENT_RUNNING_STATUS_RE =
   /^(运行中|执行中|进行中|处理中|思考中|排队中|等待中|正在运行|正在执行|Running|In progress|Working|Active|Queued|Pending|Thinking|Waiting)$/i;
 
-export function detectRunningSubagents(latestTurnText = '', prevTurnText = ''): number {
+export function detectRunningSubagents(
+  latestTurnText = '',
+  prevTurnText: string | (() => string) = ''
+): number {
+  // The previous turn is only consulted when the latest turn is empty/short ("paused while
+  // waiting for subagents"), so read it lazily to avoid an extra layout-heavy innerText per beat.
+  const latestTrimmedLen = (latestTurnText || '').trim().length;
+  const needsPrev = latestTrimmedLen <= 260;
+  const resolvePrev = (): string =>
+    needsPrev ? (typeof prevTurnText === 'function' ? prevTurnText() : prevTurnText) : '';
   // 0. Direct detection of Gemini's native <remy-subagents-status-row> / .subagents-status-row.
   //    Query `document` directly and read `textContent` without requiring non-zero bounding rect,
   //    so background tabs or `content-visibility: auto` offscreen turns never miss active subagents.
@@ -1202,7 +1219,11 @@ export function detectRunningSubagents(latestTurnText = '', prevTurnText = ''): 
 
   // 3. Native Gemini inline subagent status banner (e.g. "7个子智能体正在运行", "1个子智能体正在运行（共3个）",
   //    or "Task processing was paused while waiting for subagents.")
-  const textCount = detectSubagentWaitFromTurnTexts(latestTurnText, prevTurnText);
+  const textCount = detectSubagentWaitFromTurnTexts(latestTurnText, resolvePrev());
+  if (cardCount > 0 || textCount > 0) {
+    // Cheaper signals already found running subagents; skip the expensive container scan
+    return Math.max(cardCount, textCount);
+  }
 
   // 4. Tag-agnostic scan on the latest conversation-container(s) excluding <user-query>,
   //    in case Gemini renders the subagent status bar outside <model-response> (e.g. sibling footer/status component).
@@ -1240,7 +1261,7 @@ export function detectRunningSubagents(latestTurnText = '', prevTurnText = ''): 
       if (latestParent && latestParent !== root) {
         containerCount = detectSubagentWaitFromTurnTexts(
           extractAssistantContainerText(latestParent),
-          prevTurnText
+          resolvePrev()
         );
       }
     }
@@ -1249,7 +1270,126 @@ export function detectRunningSubagents(latestTurnText = '', prevTurnText = ''): 
   return Math.max(cardCount, textCount, containerCount);
 }
 
+// ==================== Observation cache (mutation-driven) ====================
+// Idle Gemini tabs used to pay for ~10 DOM scans + several layout-forcing innerText /
+// getBoundingClientRect reads every second. A MutationObserver now marks the page dirty, and
+// clean pages reuse the previous observation (refreshing only cheap fields). A max age keeps
+// CSS-only changes (no DOM mutation) from going unnoticed for long.
+const OBS_CACHE_MAX_AGE_MS = 3000;
+let domDirty = true;
+let domObserver: MutationObserver | null = null;
+let cachedObs: DomObservation | null = null;
+let cachedObsAt = 0;
+let cachedObsPath = '';
+let cachedTpsStamp = -1;
+
+function ensureDomObserver(): void {
+  if (domObserver || typeof MutationObserver === 'undefined') return;
+  const target = document.body || document.documentElement;
+  if (!target) return;
+  domObserver = new MutationObserver(() => {
+    domDirty = true;
+  });
+  domObserver.observe(target, {
+    subtree: true,
+    childList: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: [
+      'aria-pressed',
+      'aria-disabled',
+      'aria-hidden',
+      'aria-label',
+      'disabled',
+      'hidden',
+      'class',
+      'style',
+      'fonticon',
+      'data-mat-icon-name',
+    ],
+  });
+}
+
+/** Force the next collectDomObservation() to rescan (e.g. right after we clicked something). */
+export function invalidateDomObservation(): void {
+  domDirty = true;
+}
+
+// ==================== Text transfer dedupe ====================
+// The full latest response (often tens of KB) used to be sent to the background every second.
+// It is now sent only when it changes, plus a periodic full resend so a restarted service worker
+// (which lost its cache) recovers within a few seconds.
+const TEXT_FULL_RESEND_MS = 5000;
+let lastSentTextSig = '';
+let lastFullTextSentAt = 0;
+
+function textSignature(text: string, signal: string | undefined): string {
+  // Cheap FNV-1a over the tail plus lengths (texts only grow/replace at the end in practice)
+  const sample = text.length > 4096 ? text.slice(-4096) : text;
+  let h = 0x811c9dc5;
+  for (let i = 0; i < sample.length; i++) {
+    h ^= sample.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return `${text.length}:${(signal ?? text).length}:${(h >>> 0).toString(36)}`;
+}
+
+/** Force the next heartbeat to carry the full text (e.g. after the background reconnects). */
+export function forceFullTextOnNextHeartbeat(): void {
+  lastFullTextSentAt = 0;
+}
+
+/**
+ * Heartbeat payload: like collectDomObservation() but omits the response text when it has not
+ * changed since the last heartbeat (the background re-hydrates it from its per-tab cache).
+ */
+export function collectHeartbeatObservation(): DomObservation {
+  const obs = collectDomObservation();
+  const sig = textSignature(obs.latestResponseText, obs.latestSignalText);
+  const now = Date.now();
+  if (sig === lastSentTextSig && now - lastFullTextSentAt < TEXT_FULL_RESEND_MS) {
+    return { ...obs, latestResponseText: '', latestSignalText: '', textUnchanged: true };
+  }
+  lastSentTextSig = sig;
+  lastFullTextSentAt = now;
+  return obs;
+}
+
 export function collectDomObservation(): DomObservation {
+  ensureDomObserver();
+  const now = Date.now();
+  const path = location.pathname;
+  const tpsStamp = liveTps.updatedAt;
+
+  if (
+    cachedObs &&
+    !domDirty &&
+    path === cachedObsPath &&
+    tpsStamp === cachedTpsStamp &&
+    now - cachedObsAt < OBS_CACHE_MAX_AGE_MS
+  ) {
+    const ctx = estimateConversationContext(cachedObs.latestResponseCount, cachedObs.latestResponseText.length);
+    return {
+      ...cachedObs,
+      title: document.title || 'Gemini',
+      url: location.href,
+      contextTokens: ctx.tokens,
+      contextTurns: ctx.turns,
+      contextSource: ctx.source,
+      tps: { ...liveTps, samples: [...liveTps.samples] },
+    };
+  }
+
+  const obs = collectDomObservationUncached();
+  domDirty = false;
+  cachedObs = obs;
+  cachedObsAt = now;
+  cachedObsPath = path;
+  cachedTpsStamp = liveTps.updatedAt;
+  return obs;
+}
+
+function collectDomObservationUncached(): DomObservation {
   if (lastObservedPathname && lastObservedPathname !== location.pathname) {
     resetLiveTps();
   }
@@ -1257,7 +1397,7 @@ export function collectDomObservation(): DomObservation {
 
   const latest = getLatestModelResponseInfo();
   const generating = isGenerating();
-  const runningSubagentsCount = detectRunningSubagents(latest.text, latest.prevText);
+  const runningSubagentsCount = detectRunningSubagents(latest.text, latest.getPrevText);
   sampleDomTpsFallback(generating, latest.text);
   const err = detectErrorBanner();
   const approval = findActiveApprovalCard();

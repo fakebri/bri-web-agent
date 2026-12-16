@@ -195,6 +195,7 @@ export default defineBackground(() => {
   }
 
   const lastObsSignature = new Map<number, string>();
+  const lastTodoParsedText = new Map<number, string>();
 
   const hub = createSnapshotHub(
     () => ({ activeTabId, config, usage, thinking, availableMcps }),
@@ -274,6 +275,27 @@ export default defineBackground(() => {
 
   function enqueueObservation(tabId: number, obs: DomObservation): Promise<void> {
     return tabQueue.coalesce(tabId, obs, (latest) => processObservation(tabId, latest));
+  }
+
+  // Heartbeats omit the response text when unchanged (see collectHeartbeatObservation);
+  // restore it from the last full text received for that tab.
+  const heartbeatTextCache = new Map<number, { text: string; signal: string | undefined }>();
+
+  function rehydrateHeartbeat(tabId: number, obs: DomObservation): DomObservation | null {
+    if (!obs || typeof obs !== 'object') return null;
+    if (obs.textUnchanged) {
+      const cached = heartbeatTextCache.get(tabId);
+      // SW restarted and lost the cache: drop this beat; a full one follows within seconds
+      if (!cached) return null;
+      return {
+        ...obs,
+        latestResponseText: cached.text,
+        latestSignalText: cached.signal,
+        textUnchanged: false,
+      };
+    }
+    heartbeatTextCache.set(tabId, { text: obs.latestResponseText, signal: obs.latestSignalText });
+    return obs;
   }
 
   /** Pull a fresh observation from the tab and process it inside the tab queue. */
@@ -698,8 +720,11 @@ export default defineBackground(() => {
 
     if (pathChanged) {
       session.todoProgress = null;
+      lastTodoParsedText.delete(tabId);
     }
-    if (obs.latestResponseText) {
+    // Todo parsing scans the whole response; only redo it when the text actually changed
+    if (obs.latestResponseText && obs.latestResponseText !== lastTodoParsedText.get(tabId)) {
+      lastTodoParsedText.set(tabId, obs.latestResponseText);
       const parsedTodo = extractTodoProgress(obs.latestResponseText);
       if (parsedTodo) {
         session.todoProgress = parsedTodo;
@@ -1398,7 +1423,8 @@ export default defineBackground(() => {
 
         // --- From Content Script ---
         if (msg.type === 'CONTENT_HEARTBEAT' && sender.tab?.id) {
-          void enqueueObservation(sender.tab.id, msg.obs);
+          const hydrated = rehydrateHeartbeat(sender.tab.id, msg.obs);
+          if (hydrated) void enqueueObservation(sender.tab.id, hydrated);
           return;
         }
         if (msg.type === 'CONTENT_THINKING_UPDATE') {
@@ -1726,6 +1752,8 @@ export default defineBackground(() => {
     sendingLocks.delete(tabId);
     clearCooldownTimer(tabId);
     tabQueue.forget(tabId);
+    heartbeatTextCache.delete(tabId);
+    lastTodoParsedText.delete(tabId);
     if (sessions.delete(tabId)) {
       chrome.alarms.clear(`${ALARM_QUOTA_WAKE_PREFIX}${tabId}`).catch(() => {});
       if (activeTabId === tabId) {

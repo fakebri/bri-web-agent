@@ -1,0 +1,40 @@
+<!--
+  Minimal, sanitised structure of a Gemini web Task-mode conversation (Dec 2026).
+  Used by DOM adapter tests: update this fixture together with src/adapters/selectors.ts
+  whenever Gemini changes its markup.
+-->
+<main>
+  <chat-spark-toggle>
+    <button aria-pressed="false">对话</button>
+    <button aria-pressed="true">任务</button>
+  </chat-spark-toggle>
+  <chat-window-content>
+    <conversation-container>
+      <user-query>请重构 storage 模块</user-query>
+      <model-response>第一轮回复：开始调研。</model-response>
+    </conversation-container>
+    <conversation-container>
+      <user-query>请继续推进当前目标</user-query>
+      <model-response id="latest">
+        <p>进度清单：</p>
+        <ul>
+          <li>[x] 调研存储层</li>
+          <li>[/] 重写序列化</li>
+          <li>[ ] 补充单测</li>
+        </ul>
+        <pre>示例：[GOAL_DONE]</pre>
+        <p>本轮完成。</p>
+      </model-response>
+    </conversation-container>
+  </chat-window-content>
+  <rich-textarea aria-label="输入提示">
+    <div class="ql-editor" contenteditable="true" role="textbox"></div>
+  </rich-textarea>
+  <button class="send-button" aria-label="发送">send</button>
+  <div role="dialog" id="approval">
+    <h3>run_command</h3>
+    <div>{"command": "npm test", "cwd": "D:\\Repos"}</div>
+    <button>Allow</button>
+    <button>Deny</button>
+  </div>
+</main>

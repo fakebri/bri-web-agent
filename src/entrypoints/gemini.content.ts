@@ -2,9 +2,11 @@ import { createApp } from 'vue';
 import {
   clickApprovalDecision,
   collectDomObservation,
+  collectHeartbeatObservation,
   discoverAvailableMcps,
   fillAndSendPrompt,
   findRetryButton,
+  forceFullTextOnNextHeartbeat,
   installGlobalSendInterceptor,
   switchToTaskMode,
   updateNetworkContext,
@@ -81,6 +83,8 @@ export default defineContentScript({
     function connectPort() {
       try {
         keepalivePort = chrome.runtime.connect({ name: 'gwa-content-keepalive' });
+        // (Re)connected: the service worker may have restarted and lost its text cache
+        forceFullTextOnNextHeartbeat();
         keepalivePort.onDisconnect.addListener(() => {
           keepalivePort = null;
           window.setTimeout(connectPort, 3000);
@@ -181,7 +185,7 @@ export default defineContentScript({
     // 2. Heartbeat DOM snapshot to background every 1s
     function pushHeartbeat() {
       try {
-        const obs = collectDomObservation();
+        const obs = collectHeartbeatObservation();
         sendToBg({ type: 'CONTENT_HEARTBEAT', obs });
       } catch {}
     }

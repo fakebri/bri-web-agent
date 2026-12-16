@@ -1085,6 +1085,256 @@ export default defineBackground(() => {
     }
   });
 
+  // ==================== Panel RPC handlers ====================
+  // One typed handler per PanelToBgMessage type; the returned value is the RPC response.
+  type PanelMsgType = PanelToBgMessage['type'];
+  type PanelHandlers = {
+    [K in PanelMsgType]: (msg: Extract<PanelToBgMessage, { type: K }>) => Promise<unknown>;
+  };
+
+  const panelHandlers: PanelHandlers = {
+    PANEL_GET_SNAPSHOT: async (msg) => {
+      return buildSnapshot();
+    },
+    PANEL_UPDATE_CONFIG: async (msg) => {
+      config = { ...config, ...msg.patch };
+      await saveConfig(config);
+      broadcastSnapshot();
+      return { ok: true };
+    },
+    PANEL_START_GOAL: async (msg) => {
+      await startGoalForTab(msg.tabId);
+      return { ok: true };
+    },
+    PANEL_PAUSE_GOAL: async (msg) => {
+      const s = sessions.get(msg.tabId);
+      if (s) stopSession(s, 'paused', '用户已手动暂停 Goal');
+      return { ok: true };
+    },
+    PANEL_RESUME_GOAL: async (msg) => {
+      await resumeGoalForTab(msg.tabId, false, true);
+      return { ok: true };
+    },
+    PANEL_STOP_GOAL: async (msg) => {
+      const s = sessions.get(msg.tabId);
+      if (s) stopSession(s, 'stopped', msg.reason || '用户已手动停止 Goal');
+      return { ok: true };
+    },
+    PANEL_STOP_ALL: async (msg) => {
+      for (const s of sessions.values()) {
+        if (isEmergencyStoppable(s.status)) {
+          stopSession(s, 'stopped', '全局急停：已停止所有未结束的 Agent');
+        }
+      }
+      return { ok: true };
+    },
+    PANEL_SET_STEERING: async (msg) => {
+      const s = getOrCreateSession(msg.tabId);
+      s.steeringQueue = msg.text;
+      if (msg.text.trim()) {
+        pushLog(s, `已排入下轮纠偏指令：${msg.text.trim().slice(0, 40)}…`, 'info');
+      } else {
+        pushLog(s, '已清空下轮纠偏指令', 'info');
+      }
+      broadcastSnapshot();
+      return { ok: true };
+    },
+    PANEL_APPROVAL_DECISION: async (msg) => {
+      const s = sessions.get(msg.tabId);
+      if (!s || !s.pendingApproval) {
+        return { ok: false };
+      }
+      const wasGoalWaiting = s.status === 'waiting_approval';
+      const promptId = s.pendingApproval.id;
+      const toolName = s.pendingApproval.toolName;
+      const sessionCfg = cfgOf(s);
+      if (msg.decision === 'allow_once' || msg.decision === 'allow_session') {
+        let allowLabel = toolName;
+        if (msg.decision === 'allow_session') {
+          const pending = s.pendingApproval;
+          const { rule, label } = buildSessionAllowRule(
+            toolName,
+            pending.rawText || pending.summary
+          );
+          allowLabel = label;
+          if (rule && !s.sessionAllowList.includes(rule)) {
+            s.sessionAllowList.push(rule);
+          }
+        }
+        const res = await sendTabCommand<{ ok: boolean }>(msg.tabId, {
+          type: 'CMD_CLICK_APPROVAL',
+          decision: 'allow',
+        });
+        s.lastAutoAllowed = { id: promptId, at: Date.now() };
+        s.pendingApproval = null;
+        if (wasGoalWaiting) {
+          s.status = 'waiting_gen';
+          s.lastModelChangeAt = Date.now();
+        }
+        if (res?.ok) {
+          pushLog(
+            s,
+            msg.decision === 'allow_session'
+              ? `人工放行并加入本会话白名单：${allowLabel}`
+              : `人工放行一次：${toolName}`,
+            'ok'
+          );
+        } else {
+          pushLog(s, '未找到页面上的允许按钮（可能已被手动处理）', 'warn');
+        }
+      } else {
+        await sendTabCommand(msg.tabId, { type: 'CMD_CLICK_APPROVAL', decision: 'deny' });
+        s.lastAutoAllowed = { id: promptId, at: Date.now() };
+        s.pendingApproval = null;
+        if (wasGoalWaiting) {
+          if (msg.denyFeedback?.trim()) {
+            s.steeringQueue = `【人工拒绝了工具「${toolName}」】原因：${msg.denyFeedback.trim()}。请换一种安全方式继续。`;
+            enterCooldown(s, Math.max(2, sessionCfg.cooldownSec));
+            pushLog(s, `人工拒绝工具「${toolName}」，已附说明自动继续`, 'warn');
+          } else {
+            stopSession(s, 'paused', `人工拒绝了工具「${toolName}」，Goal 已暂停`);
+          }
+        } else {
+          pushLog(s, `全局审批：人工拒绝工具「${toolName}」`, 'warn');
+        }
+      }
+      broadcastSnapshot();
+      return { ok: true };
+    },
+    PANEL_PLAN_DECISION: async (msg) => {
+      const s = sessions.get(msg.tabId);
+      if (!s) {
+        return { ok: false };
+      }
+      const fb = (msg.feedback || '').trim();
+      const sessionCfg = cfgOf(s);
+      if (msg.decision === 'approve') {
+        s.planApproved = true;
+        const doneKw = getPrimaryKeyword(sessionCfg);
+        s.steeringQueue = fb
+          ? `【方案已确认，开始执行】请严格按上述已确认的方案开始落地执行，并补充遵守以下要求：${fb}。全部完成并验证无误后，再在回复末尾输出 ${doneKw}。`
+          : `【方案已确认，开始执行】请严格按上述已确认的方案与待办清单开始落地执行；全部完成并验证无误后，再在回复末尾输出 ${doneKw}。`;
+        pushLog(s, fb ? `方案已确认（含补充要求），开始执行` : '方案已确认，开始正式执行', 'ok');
+        await resumeGoalForTab(msg.tabId, true);
+      } else {
+        s.planApproved = false;
+        const planKw = (sessionCfg.planPauseKeyword || '[PLAN_READY]').trim() || '[PLAN_READY]';
+        const reviseText = fb || '请补充更具体的修改细节、涉及文件与风险点。';
+        s.steeringQueue = `【方案修改意见（本轮仍仅调整方案，暂勿修改代码）】${reviseText}。请更新实施方案与 \`- [ ]\` 待办清单，并在末尾再次输出 ${planKw} 等待确认。`;
+        pushLog(s, '已发送方案修改意见，等待模型重新出方案', 'warn');
+        await resumeGoalForTab(msg.tabId, true);
+      }
+      return { ok: true };
+    },
+    PANEL_REVIEW_DECISION: async (msg) => {
+      const s = sessions.get(msg.tabId);
+      if (!s) {
+        return { ok: false };
+      }
+      if (msg.decision === 'accept') {
+        stopSession(s, 'completed', '人工验收通过，任务正式收工！');
+      } else {
+        const fb = (msg.feedback || '').trim() || '请重新检查未完成项并继续修复完善。';
+        s.verificationTriggered = false;
+        s.steeringQueue = `【人工验收打回】${fb}`;
+        // Grant extra rounds to THIS Goal only if it already hit its limit
+        // (never mutate the global config, which would leak into other tabs/future Goals).
+        const effectiveMax = cfgOf(s).maxRounds;
+        if (effectiveMax > 0 && s.currentRound >= effectiveMax) {
+          s.extraRounds = (Number(s.extraRounds) || 0) + (s.currentRound - effectiveMax) + 3;
+          pushLog(s, `本 Goal 轮次上限已顺延至 ${cfgOf(s).maxRounds} 轮`, 'info');
+        }
+        await resumeGoalForTab(msg.tabId, true);
+      }
+      return { ok: true };
+    },
+    PANEL_REFRESH_USAGE: async (msg) => {
+      await refreshUsageQuota();
+      return { ok: true };
+    },
+    PANEL_SET_USAGE_INTERVAL: async (msg) => {
+      usage.intervalMs = Math.max(30_000, msg.intervalMs);
+      await saveUsageIntervalMs(usage.intervalMs);
+      scheduleUsageAlarm();
+      broadcastSnapshot();
+      return { ok: true };
+    },
+    PANEL_FOCUS_TAB: async (msg) => {
+      try {
+        const tab = await chrome.tabs.update(msg.tabId, { active: true });
+        if (tab?.windowId) {
+          await chrome.windows.update(tab.windowId, { focused: true });
+        }
+        activeTabId = msg.tabId;
+        broadcastSnapshot();
+      } catch {}
+      return { ok: true };
+    },
+    PANEL_CLEAR_LOGS: async (msg) => {
+      const s = sessions.get(msg.tabId);
+      if (s) {
+        s.logs = [];
+        broadcastSnapshot();
+      }
+      return { ok: true };
+    },
+    PANEL_REVOKE_SESSION_ALLOW: async (msg) => {
+      const s = sessions.get(msg.tabId);
+      if (s) {
+        const before = s.sessionAllowList.length;
+        s.sessionAllowList = s.sessionAllowList.filter((r) => r !== msg.rule);
+        if (s.sessionAllowList.length !== before) {
+          pushLog(s, '已撤销一条本会话白名单规则', 'info');
+          broadcastSnapshot(true, true);
+        }
+      }
+      return { ok: true };
+    },
+    PANEL_SET_THINKING: async (msg) => {
+      thinking = msg.pref;
+      await saveThinkingPref(msg.pref);
+      broadcastSnapshot();
+      return { ok: true };
+    },
+    PANEL_DISCOVER_MCPS: async (msg) => {
+      let targetTabId: number | undefined = msg.tabId ?? activeTabId ?? sessions.keys().next().value;
+      if (!targetTabId) {
+        try {
+          const tabs = await chrome.tabs.query({ url: 'https://gemini.google.com/*' });
+          targetTabId = tabs.find((t) => t.active)?.id ?? tabs[0]?.id;
+        } catch {}
+      }
+      if (!targetTabId) {
+        return { ok: false, tools: [], error: '未找到已打开的 Gemini 标签页' };
+      }
+      const res = await sendTabCommand<{ ok: boolean; tools?: string[]; error?: string }>(
+        targetTabId,
+        { type: 'CMD_DISCOVER_MCPS' }
+      );
+      if (res?.ok && Array.isArray(res.tools) && res.tools.length > 0) {
+        const seen = new Set<string>();
+        const merged: string[] = [];
+        for (const name of res.tools) {
+          const clean = String(name || '').trim();
+          if (!clean) continue;
+          const key = clean.toLowerCase();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          merged.push(clean);
+        }
+        availableMcps = merged;
+        void saveAvailableMcps(availableMcps);
+        broadcastSnapshot();
+        return { ok: true, tools: availableMcps };
+      }
+      return {
+        ok: false,
+        tools: availableMcps,
+        error: res?.error || '未能从当前页面读取工具列表，请刷新 Gemini 页面后重试',
+      };
+    },
+  };
+
   chrome.runtime.onMessage.addListener(
     (msg: ContentToBgMessage | PanelToBgMessage, sender, sendResponse) => {
       const handle = async () => {
@@ -1111,267 +1361,12 @@ export default defineBackground(() => {
         }
 
         // --- From Side Panel ---
-        if (msg.type === 'PANEL_GET_SNAPSHOT') {
-          sendResponse(buildSnapshot());
-          return;
-        }
-        if (msg.type === 'PANEL_UPDATE_CONFIG') {
-          config = { ...config, ...msg.patch };
-          await saveConfig(config);
-          broadcastSnapshot();
-          sendResponse({ ok: true });
-          return;
-        }
-        if (msg.type === 'PANEL_START_GOAL') {
-          await startGoalForTab(msg.tabId);
-          sendResponse({ ok: true });
-          return;
-        }
-        if (msg.type === 'PANEL_PAUSE_GOAL') {
-          const s = sessions.get(msg.tabId);
-          if (s) stopSession(s, 'paused', '用户已手动暂停 Goal');
-          sendResponse({ ok: true });
-          return;
-        }
-        if (msg.type === 'PANEL_RESUME_GOAL') {
-          await resumeGoalForTab(msg.tabId, false, true);
-          sendResponse({ ok: true });
-          return;
-        }
-        if (msg.type === 'PANEL_STOP_GOAL') {
-          const s = sessions.get(msg.tabId);
-          if (s) stopSession(s, 'stopped', msg.reason || '用户已手动停止 Goal');
-          sendResponse({ ok: true });
-          return;
-        }
-        if (msg.type === 'PANEL_STOP_ALL') {
-          for (const s of sessions.values()) {
-            if (isEmergencyStoppable(s.status)) {
-              stopSession(s, 'stopped', '全局急停：已停止所有未结束的 Agent');
-            }
-          }
-          sendResponse({ ok: true });
-          return;
-        }
-        if (msg.type === 'PANEL_SET_STEERING') {
-          const s = getOrCreateSession(msg.tabId);
-          s.steeringQueue = msg.text;
-          if (msg.text.trim()) {
-            pushLog(s, `已排入下轮纠偏指令：${msg.text.trim().slice(0, 40)}…`, 'info');
-          } else {
-            pushLog(s, '已清空下轮纠偏指令', 'info');
-          }
-          broadcastSnapshot();
-          sendResponse({ ok: true });
-          return;
-        }
-        if (msg.type === 'PANEL_APPROVAL_DECISION') {
-          const s = sessions.get(msg.tabId);
-          if (!s || !s.pendingApproval) {
-            sendResponse({ ok: false });
-            return;
-          }
-          const wasGoalWaiting = s.status === 'waiting_approval';
-          const promptId = s.pendingApproval.id;
-          const toolName = s.pendingApproval.toolName;
-          const sessionCfg = cfgOf(s);
-          if (msg.decision === 'allow_once' || msg.decision === 'allow_session') {
-            let allowLabel = toolName;
-            if (msg.decision === 'allow_session') {
-              const pending = s.pendingApproval;
-              const { rule, label } = buildSessionAllowRule(
-                toolName,
-                pending.rawText || pending.summary
-              );
-              allowLabel = label;
-              if (rule && !s.sessionAllowList.includes(rule)) {
-                s.sessionAllowList.push(rule);
-              }
-            }
-            const res = await sendTabCommand<{ ok: boolean }>(msg.tabId, {
-              type: 'CMD_CLICK_APPROVAL',
-              decision: 'allow',
-            });
-            s.lastAutoAllowed = { id: promptId, at: Date.now() };
-            s.pendingApproval = null;
-            if (wasGoalWaiting) {
-              s.status = 'waiting_gen';
-              s.lastModelChangeAt = Date.now();
-            }
-            if (res?.ok) {
-              pushLog(
-                s,
-                msg.decision === 'allow_session'
-                  ? `人工放行并加入本会话白名单：${allowLabel}`
-                  : `人工放行一次：${toolName}`,
-                'ok'
-              );
-            } else {
-              pushLog(s, '未找到页面上的允许按钮（可能已被手动处理）', 'warn');
-            }
-          } else {
-            await sendTabCommand(msg.tabId, { type: 'CMD_CLICK_APPROVAL', decision: 'deny' });
-            s.lastAutoAllowed = { id: promptId, at: Date.now() };
-            s.pendingApproval = null;
-            if (wasGoalWaiting) {
-              if (msg.denyFeedback?.trim()) {
-                s.steeringQueue = `【人工拒绝了工具「${toolName}」】原因：${msg.denyFeedback.trim()}。请换一种安全方式继续。`;
-                enterCooldown(s, Math.max(2, sessionCfg.cooldownSec));
-                pushLog(s, `人工拒绝工具「${toolName}」，已附说明自动继续`, 'warn');
-              } else {
-                stopSession(s, 'paused', `人工拒绝了工具「${toolName}」，Goal 已暂停`);
-              }
-            } else {
-              pushLog(s, `全局审批：人工拒绝工具「${toolName}」`, 'warn');
-            }
-          }
-          broadcastSnapshot();
-          sendResponse({ ok: true });
-          return;
-        }
-        if (msg.type === 'PANEL_PLAN_DECISION') {
-          const s = sessions.get(msg.tabId);
-          if (!s) {
-            sendResponse({ ok: false });
-            return;
-          }
-          const fb = (msg.feedback || '').trim();
-          const sessionCfg = cfgOf(s);
-          if (msg.decision === 'approve') {
-            s.planApproved = true;
-            const doneKw = getPrimaryKeyword(sessionCfg);
-            s.steeringQueue = fb
-              ? `【方案已确认，开始执行】请严格按上述已确认的方案开始落地执行，并补充遵守以下要求：${fb}。全部完成并验证无误后，再在回复末尾输出 ${doneKw}。`
-              : `【方案已确认，开始执行】请严格按上述已确认的方案与待办清单开始落地执行；全部完成并验证无误后，再在回复末尾输出 ${doneKw}。`;
-            pushLog(s, fb ? `方案已确认（含补充要求），开始执行` : '方案已确认，开始正式执行', 'ok');
-            await resumeGoalForTab(msg.tabId, true);
-          } else {
-            s.planApproved = false;
-            const planKw = (sessionCfg.planPauseKeyword || '[PLAN_READY]').trim() || '[PLAN_READY]';
-            const reviseText = fb || '请补充更具体的修改细节、涉及文件与风险点。';
-            s.steeringQueue = `【方案修改意见（本轮仍仅调整方案，暂勿修改代码）】${reviseText}。请更新实施方案与 \`- [ ]\` 待办清单，并在末尾再次输出 ${planKw} 等待确认。`;
-            pushLog(s, '已发送方案修改意见，等待模型重新出方案', 'warn');
-            await resumeGoalForTab(msg.tabId, true);
-          }
-          sendResponse({ ok: true });
-          return;
-        }
-        if (msg.type === 'PANEL_REVIEW_DECISION') {
-          const s = sessions.get(msg.tabId);
-          if (!s) {
-            sendResponse({ ok: false });
-            return;
-          }
-          if (msg.decision === 'accept') {
-            stopSession(s, 'completed', '人工验收通过，任务正式收工！');
-          } else {
-            const fb = (msg.feedback || '').trim() || '请重新检查未完成项并继续修复完善。';
-            s.verificationTriggered = false;
-            s.steeringQueue = `【人工验收打回】${fb}`;
-            // Grant extra rounds to THIS Goal only if it already hit its limit
-            // (never mutate the global config, which would leak into other tabs/future Goals).
-            const effectiveMax = cfgOf(s).maxRounds;
-            if (effectiveMax > 0 && s.currentRound >= effectiveMax) {
-              s.extraRounds = (Number(s.extraRounds) || 0) + (s.currentRound - effectiveMax) + 3;
-              pushLog(s, `本 Goal 轮次上限已顺延至 ${cfgOf(s).maxRounds} 轮`, 'info');
-            }
-            await resumeGoalForTab(msg.tabId, true);
-          }
-          sendResponse({ ok: true });
-          return;
-        }
-        if (msg.type === 'PANEL_REFRESH_USAGE') {
-          await refreshUsageQuota();
-          sendResponse({ ok: true });
-          return;
-        }
-        if (msg.type === 'PANEL_SET_USAGE_INTERVAL') {
-          usage.intervalMs = Math.max(30_000, msg.intervalMs);
-          await saveUsageIntervalMs(usage.intervalMs);
-          scheduleUsageAlarm();
-          broadcastSnapshot();
-          sendResponse({ ok: true });
-          return;
-        }
-        if (msg.type === 'PANEL_FOCUS_TAB') {
-          try {
-            const tab = await chrome.tabs.update(msg.tabId, { active: true });
-            if (tab?.windowId) {
-              await chrome.windows.update(tab.windowId, { focused: true });
-            }
-            activeTabId = msg.tabId;
-            broadcastSnapshot();
-          } catch {}
-          sendResponse({ ok: true });
-          return;
-        }
-        if (msg.type === 'PANEL_CLEAR_LOGS') {
-          const s = sessions.get(msg.tabId);
-          if (s) {
-            s.logs = [];
-            broadcastSnapshot();
-          }
-          sendResponse({ ok: true });
-          return;
-        }
-        if (msg.type === 'PANEL_REVOKE_SESSION_ALLOW') {
-          const s = sessions.get(msg.tabId);
-          if (s) {
-            const before = s.sessionAllowList.length;
-            s.sessionAllowList = s.sessionAllowList.filter((r) => r !== msg.rule);
-            if (s.sessionAllowList.length !== before) {
-              pushLog(s, '已撤销一条本会话白名单规则', 'info');
-              broadcastSnapshot(true, true);
-            }
-          }
-          sendResponse({ ok: true });
-          return;
-        }
-        if (msg.type === 'PANEL_SET_THINKING') {
-          thinking = msg.pref;
-          await saveThinkingPref(msg.pref);
-          broadcastSnapshot();
-          sendResponse({ ok: true });
-          return;
-        }
-        if (msg.type === 'PANEL_DISCOVER_MCPS') {
-          let targetTabId: number | undefined = msg.tabId ?? activeTabId ?? sessions.keys().next().value;
-          if (!targetTabId) {
-            try {
-              const tabs = await chrome.tabs.query({ url: 'https://gemini.google.com/*' });
-              targetTabId = tabs.find((t) => t.active)?.id ?? tabs[0]?.id;
-            } catch {}
-          }
-          if (!targetTabId) {
-            sendResponse({ ok: false, tools: [], error: '未找到已打开的 Gemini 标签页' });
-            return;
-          }
-          const res = await sendTabCommand<{ ok: boolean; tools?: string[]; error?: string }>(
-            targetTabId,
-            { type: 'CMD_DISCOVER_MCPS' }
-          );
-          if (res?.ok && Array.isArray(res.tools) && res.tools.length > 0) {
-            const seen = new Set<string>();
-            const merged: string[] = [];
-            for (const name of res.tools) {
-              const clean = String(name || '').trim();
-              if (!clean) continue;
-              const key = clean.toLowerCase();
-              if (seen.has(key)) continue;
-              seen.add(key);
-              merged.push(clean);
-            }
-            availableMcps = merged;
-            void saveAvailableMcps(availableMcps);
-            broadcastSnapshot();
-            sendResponse({ ok: true, tools: availableMcps });
-          } else {
-            sendResponse({
-              ok: false,
-              tools: availableMcps,
-              error: res?.error || '未能从当前页面读取工具列表，请刷新 Gemini 页面后重试',
-            });
-          }
+        // --- From Side Panel / Overlay: typed handler map (see panelHandlers) ---
+        if (typeof msg.type === 'string' && msg.type.startsWith('PANEL_')) {
+          const handler = panelHandlers[msg.type as PanelMsgType] as
+            | ((m: PanelToBgMessage) => Promise<unknown>)
+            | undefined;
+          if (handler) sendResponse(await handler(msg as PanelToBgMessage));
           return;
         }
       };

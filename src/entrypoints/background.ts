@@ -5,6 +5,8 @@ import {
   DEFAULT_CONFIG,
   DomObservation,
   FullSnapshot,
+  HealthCheckItem,
+  HealthReport,
   PanelToBgMessage,
   TabSessionState,
   ThinkingPref,
@@ -1093,6 +1095,43 @@ export default defineBackground(() => {
   };
 
   const panelHandlers: PanelHandlers = {
+    PANEL_HEALTH_CHECK: async (msg) => {
+      const res = await sendTabCommand<{ ok: boolean; report?: HealthReport; error?: string }>(
+        msg.tabId,
+        { type: 'CMD_HEALTH_CHECK' }
+      );
+      const items: HealthCheckItem[] = [];
+      items.push(
+        res?.ok
+          ? { id: 'content_script', label: '页面内容脚本', level: 'ok', detail: '已连接' }
+          : {
+              id: 'content_script',
+              label: '页面内容脚本',
+              level: 'fail',
+              detail: '无法连接（扩展更新后请刷新该 Gemini 页面）',
+            }
+      );
+      if (res?.report) items.push(...res.report.items);
+      const fetchedAt = usage.data?.fetchedAt || 0;
+      items.push(
+        usage.error
+          ? { id: 'usage_api', label: '额度接口', level: 'fail', detail: `最近一次失败：${usage.error}` }
+          : fetchedAt
+            ? {
+                id: 'usage_api',
+                label: '额度接口',
+                level: Date.now() - fetchedAt > 15 * 60_000 ? 'warn' : 'ok',
+                detail: `最近成功 ${new Date(fetchedAt).toLocaleTimeString('zh-CN')}`,
+              }
+            : { id: 'usage_api', label: '额度接口', level: 'warn', detail: '尚未获取到额度数据' }
+      );
+      const report: HealthReport = {
+        checkedAt: Date.now(),
+        url: res?.report?.url || '',
+        items,
+      };
+      return { ok: true, report };
+    },
     PANEL_GET_SNAPSHOT: async (msg) => {
       return buildSnapshot();
     },

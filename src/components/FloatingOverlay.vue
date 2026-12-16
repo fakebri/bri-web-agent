@@ -6,6 +6,7 @@ import TabOverview from './TabOverview.vue';
 import ConfigForm from './ConfigForm.vue';
 import LogViewer from './LogViewer.vue';
 import TodoChecklist from './TodoChecklist.vue';
+import HealthCheckCard from './HealthCheckCard.vue';
 import {
   INTERVAL_OPTIONS,
   THINKING_OPTIONS,
@@ -38,6 +39,10 @@ const {
   onUpdateConfig,
   onSetThinking,
   onDiscoverMcps,
+  healthReport,
+  healthRunning,
+  healthError,
+  onRunHealthCheck,
 } = usePanelController({
   autoReconnect: true,
   emptySessionHint: '等待页面连接…',
@@ -1053,6 +1058,13 @@ function closeCard() {
               currentSession &&
               sendBg({ type: 'PANEL_REVOKE_SESSION_ALLOW', tabId: currentSession.tabId, rule })
           "
+        />
+
+        <HealthCheckCard
+          :report="healthReport"
+          :running="healthRunning"
+          :error="healthError"
+          @run="onRunHealthCheck"
         />
 
         <div class="card">

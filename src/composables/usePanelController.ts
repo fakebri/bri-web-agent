@@ -3,6 +3,7 @@ import {
   DEFAULT_CONFIG,
   type AgentConfig,
   type FullSnapshot,
+  type HealthReport,
   type PanelToBgMessage,
   type TabSessionState,
 } from '../core/types';
@@ -390,11 +391,39 @@ export function usePanelController(options?: UsePanelControllerOptions) {
     }
   }
 
+  const healthReport = ref<HealthReport | null>(null);
+  const healthRunning = ref(false);
+  const healthError = ref<string | null>(null);
+
+  async function onRunHealthCheck() {
+    const tabId = selectedTabId.value;
+    healthError.value = null;
+    if (tabId === null) {
+      healthError.value = '请先打开并选中一个 Gemini 标签页';
+      return;
+    }
+    healthRunning.value = true;
+    try {
+      const res = await sendBg<{ ok?: boolean; report?: HealthReport }>({
+        type: 'PANEL_HEALTH_CHECK',
+        tabId,
+      });
+      if (res?.ok && res.report) healthReport.value = res.report;
+      else healthError.value = '自检失败：后台无响应';
+    } finally {
+      healthRunning.value = false;
+    }
+  }
+
   return {
     snapshot,
     manualTabId,
     discoveringMcps,
     discoverMcpError,
+    healthReport,
+    healthRunning,
+    healthError,
+    onRunHealthCheck,
     sessionList,
     selectedTabId,
     currentSession,

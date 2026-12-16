@@ -13,6 +13,7 @@ import {
   updateNetworkTps,
 } from '../adapters/gemini-dom';
 import { installThinkingLevelGuard } from '../adapters/thinking-guard';
+import { markMainBridgeSeen, markNetworkTelemetrySeen, runDomHealthCheck } from '../adapters/health';
 import { parseUsageResponse } from '../adapters/usage-api';
 import FloatingOverlay from '../components/FloatingOverlay.vue';
 import baseStyleCss from './sidepanel/style.css?inline';
@@ -162,6 +163,10 @@ export default defineContentScript({
       if (event.source !== window || event.origin !== location.origin) return;
       const data = event.data;
       if (!data || data.source !== 'GWA_MAIN_BRIDGE') return;
+      markMainBridgeSeen();
+      if (data.kind === 'CONTEXT_TELEMETRY' || data.kind === 'TPS_UPDATE') {
+        markNetworkTelemetrySeen();
+      }
       if (data.kind === 'HEADER_THINKING_LEVEL' && typeof data.payload === 'number') {
         thinkingGuard.notifyHeaderLevel(data.payload);
       } else if (data.kind === 'WIZ_PREFIX' && typeof data.payload === 'string') {
@@ -247,6 +252,22 @@ export default defineContentScript({
           .catch((err) =>
             sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) })
           );
+        return true; // async
+      }
+
+      if (msg.type === 'CMD_HEALTH_CHECK') {
+        // Ping the MAIN-world script first so the bridge check reflects its current state
+        // (its startup messages may predate this content script's listener).
+        try {
+          window.postMessage({ source: 'GWA_ISOLATED_BRIDGE', kind: 'PING' }, location.origin);
+        } catch {}
+        window.setTimeout(() => {
+          try {
+            sendResponse({ ok: true, report: runDomHealthCheck() });
+          } catch (err) {
+            sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
+          }
+        }, 400);
         return true; // async
       }
 

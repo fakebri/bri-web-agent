@@ -326,7 +326,8 @@ export type BgToContentCommand =
   | { type: 'CMD_CLICK_APPROVAL'; decision: 'allow' | 'deny' }
   | { type: 'CMD_CLICK_RETRY' }
   | { type: 'CMD_FETCH_USAGE_FALLBACK'; querySignature: string; prefix?: string }
-  | { type: 'CMD_DISCOVER_MCPS' };
+  | { type: 'CMD_DISCOVER_MCPS' }
+  | { type: 'CMD_HEALTH_CHECK' };
 
 export type PanelToBgMessage =
   | { type: 'PANEL_GET_SNAPSHOT' }
@@ -361,7 +362,25 @@ export type PanelToBgMessage =
   | { type: 'PANEL_CLEAR_LOGS'; tabId: number }
   | { type: 'PANEL_REVOKE_SESSION_ALLOW'; tabId: number; rule: string }
   | { type: 'PANEL_DISCOVER_MCPS'; tabId?: number }
-  | { type: 'PANEL_SET_THINKING'; pref: ThinkingPref | null };
+  | { type: 'PANEL_SET_THINKING'; pref: ThinkingPref | null }
+  | { type: 'PANEL_HEALTH_CHECK'; tabId: number };
+
+// ==================== Health check ====================
+
+export type HealthLevel = 'ok' | 'warn' | 'fail';
+
+export interface HealthCheckItem {
+  id: string;
+  label: string;
+  level: HealthLevel;
+  detail: string;
+}
+
+export interface HealthReport {
+  checkedAt: number;
+  url: string;
+  items: HealthCheckItem[];
+}
 
 export const DEFAULT_CONFIG: AgentConfig = {
   configSchemaVersion: 3,

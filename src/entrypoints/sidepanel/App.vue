@@ -6,6 +6,7 @@ import TabOverview from '../../components/TabOverview.vue';
 import ConfigForm from '../../components/ConfigForm.vue';
 import LogViewer from '../../components/LogViewer.vue';
 import TodoChecklist from '../../components/TodoChecklist.vue';
+import HealthCheckCard from '../../components/HealthCheckCard.vue';
 import {
   THINKING_OPTIONS,
   formatTokens,
@@ -26,6 +27,10 @@ const {
   onUpdateConfig,
   onSetThinking,
   onDiscoverMcps,
+  healthReport,
+  healthRunning,
+  healthError,
+  onRunHealthCheck,
 } = usePanelController({
   autoReconnect: true,
   emptySessionHint: '请先打开任意 https://gemini.google.com/ 页面',
@@ -278,6 +283,14 @@ const {
       v-if="currentSession"
       :logs="currentSession.logs"
       @clear="sendBg({ type: 'PANEL_CLEAR_LOGS', tabId: currentSession!.tabId })"
+    />
+
+    <!-- Page health self-check -->
+    <HealthCheckCard
+      :report="healthReport"
+      :running="healthRunning"
+      :error="healthError"
+      @run="onRunHealthCheck"
     />
   </div>
 </template>

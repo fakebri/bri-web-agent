@@ -86,6 +86,34 @@ describe('gemini-dom: mutation-driven observation cache', () => {
   });
 });
 
+describe('health self-check', () => {
+  it('reports selectors found on a healthy fixture and flags a broken page', async () => {
+    const health = await import('../src/adapters/health');
+    const ok = health.runDomHealthCheck();
+    const byId = Object.fromEntries(ok.items.map((i) => [i.id, i]));
+    assert.equal(byId.chat_root.level, 'ok');
+    assert.equal(byId.editor.level, 'ok');
+    assert.equal(byId.send_button.level, 'ok');
+    assert.equal(byId.task_toggle.level, 'ok');
+    assert.equal(byId.responses.level, 'ok');
+    assert.equal(byId.main_bridge.level, 'fail', 'no bridge message yet');
+
+    health.markMainBridgeSeen();
+    health.markNetworkTelemetrySeen();
+    const bridged = Object.fromEntries(health.runDomHealthCheck().items.map((i) => [i.id, i]));
+    assert.equal(bridged.main_bridge.level, 'ok');
+    assert.equal(bridged.net_telemetry.level, 'ok');
+
+    // Simulate a Gemini redesign that renamed the chat container and editor
+    env.setHtml('<div class="new-chat-shell"><div class="new-editor"></div></div>');
+    await env.flushMutations();
+    const broken = Object.fromEntries(health.runDomHealthCheck().items.map((i) => [i.id, i]));
+    assert.equal(broken.chat_root.level, 'fail');
+    assert.equal(broken.editor.level, 'fail');
+    assert.equal(broken.send_button.level, 'fail');
+  });
+});
+
 describe('gemini-dom: heartbeat text dedupe', () => {
   it('sends the full text once, then omits it while unchanged', async () => {
     dom.forceFullTextOnNextHeartbeat();

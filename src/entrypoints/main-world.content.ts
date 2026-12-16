@@ -917,6 +917,11 @@ export default defineContentScript({
     window.addEventListener('message', (event) => {
       if (event.source !== window || event.origin !== location.origin) return;
       const data = event.data;
+      if (data && data.source === 'GWA_ISOLATED_BRIDGE' && data.kind === 'PING') {
+        // Health check: proves the MAIN-world hooks are installed and alive
+        postToIsolated('PONG', { at: Date.now() });
+        return;
+      }
       if (!data || data.source !== 'GWA_ISOLATED_BRIDGE' || data.kind !== 'FETCH_USAGE') return;
       const requestId = String(data.requestId || '');
       const querySignature = String(data.querySignature || '');

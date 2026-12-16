@@ -6,6 +6,7 @@ import {
   type PanelToBgMessage,
   type TabSessionState,
 } from '../core/types';
+import { resolveSessionConfig } from '../core/state-machine';
 
 export const TIER_MAP: Record<string, string> = {
   TIER_NEON: 'ULTRA',
@@ -298,15 +299,20 @@ export function usePanelController(options?: UsePanelControllerOptions) {
     return TIER_MAP[t] || t || '';
   });
 
+  // Running Goals use their own frozen config; fall back to global config for idle tabs.
+  const effectiveConfig = computed<AgentConfig>(() =>
+    resolveSessionConfig(snapshot.value.config, currentSession.value)
+  );
+
   const maxRoundsText = computed<string>(() =>
-    snapshot.value.config.maxRounds > 0 ? String(snapshot.value.config.maxRounds) : '∞'
+    effectiveConfig.value.maxRounds > 0 ? String(effectiveConfig.value.maxRounds) : '∞'
   );
 
   const statusSummary = computed<string>(() => {
     const s = currentSession.value;
     if (!s) return options?.emptySessionHint || '请先打开任意 https://gemini.google.com/ 页面';
     if (s.status === 'waiting_gen') {
-      if (snapshot.value.config.waitForSubagents !== false && s.runningSubagentsCount > 0) {
+      if (effectiveConfig.value.waitForSubagents !== false && s.runningSubagentsCount > 0) {
         return `检测到 ${s.runningSubagentsCount} 个子 Agent 仍在后台运行，等待全部完成后再继续…`;
       }
       return `正在等待第 ${s.currentRound}/${maxRoundsText.value} 轮生成完成…`;

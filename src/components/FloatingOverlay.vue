@@ -1047,6 +1047,11 @@ function closeCard() {
                 denyFeedback,
               })
           "
+          @revoke-session-allow="
+            (rule) =>
+              currentSession &&
+              sendBg({ type: 'PANEL_REVOKE_SESSION_ALLOW', tabId: currentSession.tabId, rule })
+          "
         />
 
         <div class="card">

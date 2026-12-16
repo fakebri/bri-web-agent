@@ -16,7 +16,7 @@ const KEY_WIZ_PREFIX = 'gwa_wiz_prefix_v1';
 const KEY_RUNTIME_SESSIONS = 'gwa_runtime_sessions_v1';
 const KEY_AVAILABLE_MCPS = 'gwa_available_mcps_v1';
 
-export const CURRENT_CONFIG_SCHEMA_VERSION = 2;
+export const CURRENT_CONFIG_SCHEMA_VERSION = 3;
 export const DEFAULT_QUERY_SIGNATURE = '2/5lDNmBrHIZkSoin7wYb4bP/STTnKMgWgTsrorauoKeg=';
 
 const LEGACY_VERIFICATION_PROMPT =
@@ -33,19 +33,16 @@ export async function loadConfig(): Promise<AgentConfig> {
   const merged = Object.assign({}, DEFAULT_CONFIG, raw);
   let migrated = false;
 
-  // Run legacy v1 -> v2 defaults upgrade strictly once so users can freely save 90s later
+  // Run versioned defaults upgrades strictly once so users can freely change values later
   if (prevSchema < CURRENT_CONFIG_SCHEMA_VERSION) {
-    if (merged.verificationPrompt === LEGACY_VERIFICATION_PROMPT) {
+    if (prevSchema < 2 && merged.verificationPrompt === LEGACY_VERIFICATION_PROMPT) {
       merged.verificationPrompt = DEFAULT_CONFIG.verificationPrompt;
     }
-    if (raw.stallTimeoutSec === 90) {
+    if (prevSchema < 2 && raw.stallTimeoutSec === 90) {
       merged.stallTimeoutSec = DEFAULT_CONFIG.stallTimeoutSec;
     }
-    // Upgrade legacy blacklist with Windows PowerShell & destructive Git patterns if untouched
-    if (
-      typeof raw.approvalBlacklist === 'string' &&
-      !raw.approvalBlacklist.includes('remove-item')
-    ) {
+    // Merge newly added default high-risk patterns into the user's blacklist (keeps custom lines)
+    if (typeof raw.approvalBlacklist === 'string') {
       const existingLines = raw.approvalBlacklist
         .split(/\r?\n/)
         .map((s) => s.trim())

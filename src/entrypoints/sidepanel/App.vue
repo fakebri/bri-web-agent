@@ -145,6 +145,11 @@ const {
             denyFeedback,
           })
       "
+      @revoke-session-allow="
+        (rule) =>
+          currentSession &&
+          sendBg({ type: 'PANEL_REVOKE_SESSION_ALLOW', tabId: currentSession.tabId, rule })
+      "
     />
 
     <!-- Primary Controls for Selected Tab -->

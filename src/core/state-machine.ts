@@ -1,6 +1,9 @@
 import {
   DEFAULT_SUBAGENT_TEMPLATES,
+  GOAL_SCOPED_CONFIG_KEYS,
   type AgentConfig,
+  type AgentStatus,
+  type GoalSpec,
   type LogEntry,
   type SubagentTemplate,
   type TabSessionState,
@@ -148,6 +151,8 @@ export function createInitialSession(tabId: number, url = '', title = ''): TabSe
     steeringQueue: '',
     pendingApproval: null,
     sessionAllowList: [],
+    goalSpec: null,
+    extraRounds: 0,
     quotaWakeAt: null,
     runningSubagentsCount: 0,
     todoProgress: null,
@@ -461,35 +466,124 @@ export function buildVerificationPrompt(config: AgentConfig): string {
   return (config.verificationPrompt || '').replace(/\{verified_keyword\}/g, verifiedKw);
 }
 
-export function checkQuotaGuard(
-  usage: UsageData | null,
-  config: AgentConfig
-): { exceeded: boolean; currentPct: number | null; wakeAt: number | null } {
-  const limit = Number(config.quotaGuardPct) || 0;
-  if (limit <= 0 || !usage || !usage.fiveHourly) {
-    return { exceeded: false, currentPct: null, wakeAt: null };
-  }
+export type QuotaPoolLabel = '5h' | 'weekly';
+
+export interface QuotaGuardResult {
+  exceeded: boolean;
+  /** Rounded usage % of the pool that triggered (or the 5h pool when nothing triggered). */
+  currentPct: number | null;
+  wakeAt: number | null;
+  /** Pool that triggered the guard. */
+  pool: QuotaPoolLabel | null;
+  /** Configured threshold % of the triggering pool. */
+  limitPct: number | null;
+}
+
+export function describeQuotaPool(pool: QuotaPoolLabel | null): string {
+  return pool === 'weekly' ? '周' : '5h';
+}
+
+export function checkQuotaGuard(usage: UsageData | null, config: AgentConfig): QuotaGuardResult {
+  const none: QuotaGuardResult = {
+    exceeded: false,
+    currentPct: null,
+    wakeAt: null,
+    pool: null,
+    limitPct: null,
+  };
+  if (!usage) return none;
   // Ignore stale cache older than 15 minutes
-  if (usage.fetchedAt && Date.now() - usage.fetchedAt > 15 * 60_000) {
-    return { exceeded: false, currentPct: null, wakeAt: null };
-  }
-  const pct = usage.fiveHourly.percentageUsed;
-  if (typeof pct !== 'number') {
-    return { exceeded: false, currentPct: null, wakeAt: null };
-  }
-  const rounded = Math.round(pct * 100);
-  if (pct * 100 >= limit) {
+  if (usage.fetchedAt && Date.now() - usage.fetchedAt > 15 * 60_000) return none;
+
+  const pools: { label: QuotaPoolLabel; pool: UsageData['fiveHourly']; limit: number }[] = [
+    { label: '5h', pool: usage.fiveHourly, limit: Number(config.quotaGuardPct) || 0 },
+    { label: 'weekly', pool: usage.weekly, limit: Number(config.weeklyQuotaGuardPct) || 0 },
+  ];
+
+  let fiveHourPct: number | null = null;
+  let trigger: QuotaGuardResult | null = null;
+  for (const { label, pool, limit } of pools) {
+    const pct = pool?.percentageUsed;
+    if (typeof pct !== 'number') continue;
+    const rounded = Math.round(pct * 100);
+    if (label === '5h') fiveHourPct = rounded;
+    if (limit <= 0 || pct * 100 < limit) continue;
+
     let wakeAt: number | null = null;
-    if (usage.fiveHourly.windowRefreshesAt) {
-      const ts = new Date(usage.fiveHourly.windowRefreshesAt).getTime();
+    if (pool?.windowRefreshesAt) {
+      const ts = new Date(pool.windowRefreshesAt).getTime();
       if (Number.isFinite(ts) && ts > Date.now()) {
         // Add 20s buffer after official refresh timestamp
         wakeAt = ts + 20_000;
       }
     }
-    return { exceeded: true, currentPct: rounded, wakeAt };
+    const candidate: QuotaGuardResult = {
+      exceeded: true,
+      currentPct: rounded,
+      wakeAt,
+      pool: label,
+      limitPct: limit,
+    };
+    // When several pools are exhausted, we can only resume after the LAST one refreshes.
+    // An unknown refresh time (null) wins because it means we cannot schedule a wake-up.
+    if (
+      !trigger ||
+      candidate.wakeAt === null ||
+      (trigger.wakeAt !== null && candidate.wakeAt > trigger.wakeAt)
+    ) {
+      trigger = candidate;
+    }
   }
-  return { exceeded: false, currentPct: rounded, wakeAt: null };
+
+  if (trigger) return trigger;
+  return { ...none, currentPct: fiveHourPct };
+}
+
+// ==================== Goal-scoped config ====================
+
+export function snapshotGoalSpec(config: AgentConfig): GoalSpec {
+  const spec = {} as Record<string, unknown>;
+  for (const key of GOAL_SCOPED_CONFIG_KEYS) {
+    const val = config[key];
+    spec[key] = Array.isArray(val)
+      ? val.map((v) => (v && typeof v === 'object' ? { ...v } : v))
+      : val;
+  }
+  return spec as unknown as GoalSpec;
+}
+
+/**
+ * Effective config for a session: live global config overlaid with the Goal-scoped snapshot
+ * taken when the Goal started, plus any extra rounds granted to this Goal only.
+ */
+export function resolveSessionConfig(
+  config: AgentConfig,
+  session: Pick<TabSessionState, 'goalSpec' | 'extraRounds'> | null | undefined
+): AgentConfig {
+  if (!session) return config;
+  const merged: AgentConfig = session.goalSpec ? { ...config, ...session.goalSpec } : config;
+  const extra = Math.max(0, Number(session.extraRounds) || 0);
+  if (extra > 0 && merged.maxRounds > 0) {
+    return { ...merged, maxRounds: merged.maxRounds + extra };
+  }
+  return merged;
+}
+
+// ==================== Emergency stop ====================
+
+const EMERGENCY_STOPPABLE: ReadonlySet<AgentStatus> = new Set<AgentStatus>([
+  'waiting_gen',
+  'cooldown',
+  'waiting_approval',
+  'waiting_quota',
+  'pending_plan',
+  'pending_review',
+  'paused',
+]);
+
+/** Whether “stop all” must terminate a session in this status (anything that could still resume). */
+export function isEmergencyStoppable(status: AgentStatus): boolean {
+  return EMERGENCY_STOPPABLE.has(status);
 }
 
 function stripAccountPrefix(path: string): { prefix: string; rest: string } {

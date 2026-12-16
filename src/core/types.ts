@@ -81,6 +81,7 @@ export interface AgentConfig {
   ignoreCase: boolean;
   cooldownSec: number;
   quotaGuardPct: number; // 0 = disabled
+  weeklyQuotaGuardPct: number; // 0 = disabled
   autoResumeOnQuotaReset: boolean;
   mcpMention: string;
   autoPickMention: boolean;
@@ -125,10 +126,47 @@ export interface AgentConfig {
   maxConsecutiveLoops: number; // e.g. 2
 }
 
+/**
+ * Config keys that are frozen into a session when its Goal starts, so editing the global
+ * config for another tab never changes the behaviour of an already running Goal.
+ * Everything else (approval policy, quota guard, watchdog, notifications…) stays live/global.
+ */
+export const GOAL_SCOPED_CONFIG_KEYS = [
+  'taskModeOnly',
+  'maxRounds',
+  'stopKeywords',
+  'planPauseKeyword',
+  'useRegex',
+  'ignoreCase',
+  'cooldownSec',
+  'mcpMention',
+  'autoPickMention',
+  'initialGoal',
+  'continuePrompt',
+  'reflectionPrompt',
+  'verificationGate',
+  'verificationPrompt',
+  'verifiedKeyword',
+  'requireHumanReviewOnDone',
+  'planFirstMode',
+  'orchestratorParallelMode',
+  'waitForSubagents',
+  'orchestratorMode',
+  'orchestratorPinnedRule',
+  'orchestratorPinnedIds',
+  'subagentTemplates',
+  'stepEveryNRounds',
+  'loopSimilarityThreshold',
+  'maxConsecutiveLoops',
+] as const satisfies readonly (keyof AgentConfig)[];
+
+export type GoalSpec = Pick<AgentConfig, (typeof GOAL_SCOPED_CONFIG_KEYS)[number]>;
+
 export interface PendingApproval {
   id: string;
   toolName: string;
   summary: string;
+  rawText?: string;
   matchedRule: string;
   riskLevel: 'high' | 'unknown';
   detectedAt: number;
@@ -188,7 +226,9 @@ export interface TabSessionState {
   pendingStallRecovery?: boolean;
   steeringQueue: string; // One-shot mid-flight steering prompt for next round
   pendingApproval: PendingApproval | null;
-  sessionAllowList: string[]; // Tool names allowed for this session
+  sessionAllowList: string[]; // Session allow rules (tool name, or shell:<tool>::<command> for shell tools)
+  goalSpec?: GoalSpec | null; // Goal-scoped config frozen at Goal start
+  extraRounds?: number; // Extra rounds granted to this Goal (e.g. after review rejection)
   quotaWakeAt: number | null; // Epoch ms when quota alarm will wake
   runningSubagentsCount: number;
   todoProgress: TodoProgress | null;
@@ -313,11 +353,12 @@ export type PanelToBgMessage =
   | { type: 'PANEL_SET_USAGE_INTERVAL'; intervalMs: number }
   | { type: 'PANEL_FOCUS_TAB'; tabId: number }
   | { type: 'PANEL_CLEAR_LOGS'; tabId: number }
+  | { type: 'PANEL_REVOKE_SESSION_ALLOW'; tabId: number; rule: string }
   | { type: 'PANEL_DISCOVER_MCPS'; tabId?: number }
   | { type: 'PANEL_SET_THINKING'; pref: ThinkingPref | null };
 
 export const DEFAULT_CONFIG: AgentConfig = {
-  configSchemaVersion: 2,
+  configSchemaVersion: 3,
   taskModeOnly: true,
   maxRounds: 8,
   stopKeywords: '[GOAL_DONE]',
@@ -326,6 +367,7 @@ export const DEFAULT_CONFIG: AgentConfig = {
   ignoreCase: true,
   cooldownSec: 4,
   quotaGuardPct: 90,
+  weeklyQuotaGuardPct: 98,
   autoResumeOnQuotaReset: true,
   mcpMention: '',
   autoPickMention: false,
@@ -369,6 +411,14 @@ export const DEFAULT_CONFIG: AgentConfig = {
   approvalBlacklist: [
     'rm\\s+-[a-z]*r[a-z]*f',
     'rm\\s+-r\\b',
+    '\\brm\\b[^\\n|;&]*\\s-(?:-recursive\\b|[a-z]*r)',
+    '\\bfind\\b[^\\n|;&]*\\s-delete\\b',
+    '\\bfind\\b[^\\n]*-exec\\s+rm\\b',
+    'shutil\\.rmtree',
+    '\\brimraf\\b',
+    '\\bdd\\b[^\\n]*\\bof=/dev/',
+    '(?:curl|wget)\\b[^\\n]*\\|\\s*(?:sudo\\s+)?(?:ba|z)?sh\\b',
+    '\\|\\s*iex\\b',
     'del\\s+/[sqf]',
     'rmdir\\s+/s',
     'remove-item\\b.*-(recurse|force)',
@@ -381,6 +431,7 @@ export const DEFAULT_CONFIG: AgentConfig = {
     'reg\\s+delete\\b',
     'diskpart\\b',
     'git\\s+push\\s+.*(--force|-f\\b)',
+    'git\\s+push\\b[^\\n]*\\s\\+\\S',
     'git\\s+reset\\s+--hard',
     'git\\s+clean\\s+-[a-z]*f',
     'git\\s+(checkout|restore)\\s+(--\\s*)?\\.',

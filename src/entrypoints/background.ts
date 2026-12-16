@@ -17,12 +17,16 @@ import {
   checkKeywordMatch,
   checkQuotaGuard,
   createInitialSession,
+  describeQuotaPool,
   extractTodoProgress,
   getPrimaryKeyword,
   isConversationPathCompatible,
+  isEmergencyStoppable,
   pushLog,
+  resolveSessionConfig,
+  snapshotGoalSpec,
 } from '../core/state-machine';
-import { evaluateToolApproval } from '../core/permission-guard';
+import { buildSessionAllowRule, evaluateToolApproval } from '../core/permission-guard';
 import { detectResponseLoop } from '../core/watchdog';
 import {
   discoverLatestQuerySignature,
@@ -231,6 +235,20 @@ export default defineBackground(() => {
       sessions.set(tabId, s);
     }
     return s;
+  }
+
+  /**
+   * Effective config for a session (global config + Goal-scoped snapshot frozen at Goal start).
+   * Inside session-scoped functions we shadow `config` with this view on purpose, so editing the
+   * global config for another tab never leaks into an already running Goal.
+   */
+  function cfgOf(session: TabSessionState): AgentConfig {
+    return resolveSessionConfig(config, session);
+  }
+
+  /** Global config accessor usable inside functions that shadow `config` with `cfgOf()`. */
+  function getGlobalConfig(): AgentConfig {
+    return config;
   }
 
   async function sendTabCommand<T = any>(tabId: number, cmd: BgToContentCommand): Promise<T | null> {
@@ -472,6 +490,7 @@ export default defineBackground(() => {
   ): Promise<void> {
     if (sendingLocks.has(session.tabId)) return;
     sendingLocks.add(session.tabId);
+    const config = cfgOf(session);
 
     try {
       if (config.taskModeOnly && !session.isTaskMode) {
@@ -482,9 +501,12 @@ export default defineBackground(() => {
       // Quota guard check
       const q = checkQuotaGuard(usage.data, config);
       if (q.exceeded) {
+        const poolLabel = describeQuotaPool(q.pool);
         if (config.autoResumeOnQuotaReset && q.wakeAt) {
           session.quotaWakeAt = q.wakeAt;
-          const wakeClock = new Date(q.wakeAt).toLocaleTimeString('zh-CN', {
+          const wakeClock = new Date(q.wakeAt).toLocaleString('zh-CN', {
+            month: '2-digit',
+            day: '2-digit',
             hour: '2-digit',
             minute: '2-digit',
           });
@@ -494,14 +516,14 @@ export default defineBackground(() => {
           stopSession(
             session,
             'waiting_quota',
-            `5h 用量已达 ${q.currentPct}%（≥ ${config.quotaGuardPct}%），将在 ${wakeClock} 额度重置后自动续跑`,
+            `${poolLabel} 用量已达 ${q.currentPct}%（≥ ${q.limitPct}%），将在 ${wakeClock} 额度重置后自动续跑`,
             true
           );
         } else {
           stopSession(
             session,
             'paused',
-            `5h 用量已达 ${q.currentPct}%（≥ ${config.quotaGuardPct}%），触发额度保护暂停`,
+            `${poolLabel} 用量已达 ${q.currentPct}%（≥ ${q.limitPct}%），触发额度保护暂停`,
             true
           );
         }
@@ -585,6 +607,7 @@ export default defineBackground(() => {
 
   async function processObservation(tabId: number, obs: DomObservation) {
     const session = getOrCreateSession(tabId, obs.url, obs.title);
+    const config = cfgOf(session);
     const pathChanged = Boolean(session.pathname && obs.pathname && session.pathname !== obs.pathname);
     const prevContextTokens = session.contextTokens || 0;
     const nextContextTokens = obs.contextTokens || 0;
@@ -688,6 +711,7 @@ export default defineBackground(() => {
             id: prompt.id,
             toolName: prompt.toolName,
             summary: prompt.summary,
+            rawText: prompt.rawText,
             matchedRule: evalRes.matchedRule,
             riskLevel: evalRes.riskLevel === 'high' ? 'high' : 'unknown',
             detectedAt: Date.now(),
@@ -1146,6 +1170,10 @@ export default defineBackground(() => {
 
     session.currentRound = 0;
     session.stopReason = '';
+    // Freeze Goal-scoped settings for this tab so later config edits (e.g. for another tab)
+    // never change this Goal mid-run.
+    session.goalSpec = snapshotGoalSpec(config);
+    session.extraRounds = 0;
     session.consecutiveFailures = 0;
     session.consecutiveRetries = 0;
     session.consecutiveLoopHits = 0;
@@ -1203,9 +1231,16 @@ export default defineBackground(() => {
     }
   }
 
-  async function resumeGoalForTab(tabId: number, immediate = false) {
+  async function resumeGoalForTab(tabId: number, immediate = false, refreshGoalSpec = false) {
     const session = sessions.get(tabId);
     if (!session) return;
+    if (refreshGoalSpec) {
+      // Manual resume = explicit user intent: apply the latest global config to this Goal
+      // (extraRounds granted by review rejection are kept).
+      session.goalSpec = snapshotGoalSpec(getGlobalConfig());
+      pushLog(session, '已按当前配置更新本 Goal 参数', 'info');
+    }
+    const config = cfgOf(session);
     const obs = await sendTabCommand<DomObservation>(tabId, { type: 'CMD_GET_OBS' });
     if (!obs) {
       pushLog(session, '标签页无响应，无法恢复', 'error');
@@ -1317,7 +1352,7 @@ export default defineBackground(() => {
           return;
         }
         if (msg.type === 'PANEL_RESUME_GOAL') {
-          await resumeGoalForTab(msg.tabId);
+          await resumeGoalForTab(msg.tabId, false, true);
           sendResponse({ ok: true });
           return;
         }
@@ -1329,13 +1364,9 @@ export default defineBackground(() => {
         }
         if (msg.type === 'PANEL_STOP_ALL') {
           for (const s of sessions.values()) {
-            if (
-              s.status === 'waiting_gen' ||
-              s.status === 'cooldown' ||
-              s.status === 'waiting_approval' ||
-              s.status === 'waiting_quota'
-            ) {
-              stopSession(s, 'stopped', '全局急停：已停止所有运行中的 Agent');
+            if (isEmergencyStoppable(s.status)) {
+              pausedByPathSwitch.delete(s.tabId);
+              stopSession(s, 'stopped', '全局急停：已停止所有未结束的 Agent');
             }
           }
           sendResponse({ ok: true });
@@ -1362,9 +1393,19 @@ export default defineBackground(() => {
           const wasGoalWaiting = s.status === 'waiting_approval';
           const promptId = s.pendingApproval.id;
           const toolName = s.pendingApproval.toolName;
+          const sessionCfg = cfgOf(s);
           if (msg.decision === 'allow_once' || msg.decision === 'allow_session') {
-            if (msg.decision === 'allow_session' && !s.sessionAllowList.includes(toolName)) {
-              s.sessionAllowList.push(toolName);
+            let allowLabel = toolName;
+            if (msg.decision === 'allow_session') {
+              const pending = s.pendingApproval;
+              const { rule, label } = buildSessionAllowRule(
+                toolName,
+                pending.rawText || pending.summary
+              );
+              allowLabel = label;
+              if (rule && !s.sessionAllowList.includes(rule)) {
+                s.sessionAllowList.push(rule);
+              }
             }
             const res = await sendTabCommand<{ ok: boolean }>(msg.tabId, {
               type: 'CMD_CLICK_APPROVAL',
@@ -1380,7 +1421,7 @@ export default defineBackground(() => {
               pushLog(
                 s,
                 msg.decision === 'allow_session'
-                  ? `人工放行并加入本会话白名单：${toolName}`
+                  ? `人工放行并加入本会话白名单：${allowLabel}`
                   : `人工放行一次：${toolName}`,
                 'ok'
               );
@@ -1395,7 +1436,7 @@ export default defineBackground(() => {
               if (msg.denyFeedback?.trim()) {
                 s.steeringQueue = `【人工拒绝了工具「${toolName}」】原因：${msg.denyFeedback.trim()}。请换一种安全方式继续。`;
                 s.status = 'cooldown';
-                s.cooldownLeft = Math.max(2, config.cooldownSec);
+                s.cooldownLeft = Math.max(2, sessionCfg.cooldownSec);
                 pushLog(s, `人工拒绝工具「${toolName}」，已附说明自动继续`, 'warn');
               } else {
                 stopSession(s, 'paused', `人工拒绝了工具「${toolName}」，Goal 已暂停`);
@@ -1415,9 +1456,10 @@ export default defineBackground(() => {
             return;
           }
           const fb = (msg.feedback || '').trim();
+          const sessionCfg = cfgOf(s);
           if (msg.decision === 'approve') {
             s.planApproved = true;
-            const doneKw = getPrimaryKeyword(config);
+            const doneKw = getPrimaryKeyword(sessionCfg);
             s.steeringQueue = fb
               ? `【方案已确认，开始执行】请严格按上述已确认的方案开始落地执行，并补充遵守以下要求：${fb}。全部完成并验证无误后，再在回复末尾输出 ${doneKw}。`
               : `【方案已确认，开始执行】请严格按上述已确认的方案与待办清单开始落地执行；全部完成并验证无误后，再在回复末尾输出 ${doneKw}。`;
@@ -1425,7 +1467,7 @@ export default defineBackground(() => {
             await resumeGoalForTab(msg.tabId, true);
           } else {
             s.planApproved = false;
-            const planKw = (config.planPauseKeyword || '[PLAN_READY]').trim() || '[PLAN_READY]';
+            const planKw = (sessionCfg.planPauseKeyword || '[PLAN_READY]').trim() || '[PLAN_READY]';
             const reviseText = fb || '请补充更具体的修改细节、涉及文件与风险点。';
             s.steeringQueue = `【方案修改意见（本轮仍仅调整方案，暂勿修改代码）】${reviseText}。请更新实施方案与 \`- [ ]\` 待办清单，并在末尾再次输出 ${planKw} 等待确认。`;
             pushLog(s, '已发送方案修改意见，等待模型重新出方案', 'warn');
@@ -1446,11 +1488,12 @@ export default defineBackground(() => {
             const fb = (msg.feedback || '').trim() || '请重新检查未完成项并继续修复完善。';
             s.verificationTriggered = false;
             s.steeringQueue = `【人工验收打回】${fb}`;
-            // Bump maxRounds slightly if already at max so user can continue effortlessly
-            if (config.maxRounds > 0 && s.currentRound >= config.maxRounds) {
-              config.maxRounds = s.currentRound + 3;
-              await saveConfig(config);
-              pushLog(s, `轮次上限已自动顺延至 ${config.maxRounds} 轮`, 'info');
+            // Grant extra rounds to THIS Goal only if it already hit its limit
+            // (never mutate the global config, which would leak into other tabs/future Goals).
+            const effectiveMax = cfgOf(s).maxRounds;
+            if (effectiveMax > 0 && s.currentRound >= effectiveMax) {
+              s.extraRounds = (Number(s.extraRounds) || 0) + (s.currentRound - effectiveMax) + 3;
+              pushLog(s, `本 Goal 轮次上限已顺延至 ${cfgOf(s).maxRounds} 轮`, 'info');
             }
             await resumeGoalForTab(msg.tabId, true);
           }
@@ -1487,6 +1530,19 @@ export default defineBackground(() => {
           if (s) {
             s.logs = [];
             broadcastSnapshot();
+          }
+          sendResponse({ ok: true });
+          return;
+        }
+        if (msg.type === 'PANEL_REVOKE_SESSION_ALLOW') {
+          const s = sessions.get(msg.tabId);
+          if (s) {
+            const before = s.sessionAllowList.length;
+            s.sessionAllowList = s.sessionAllowList.filter((r) => r !== msg.rule);
+            if (s.sessionAllowList.length !== before) {
+              pushLog(s, '已撤销一条本会话白名单规则', 'info');
+              broadcastSnapshot(true, true);
+            }
           }
           sendResponse({ ok: true });
           return;
@@ -1541,7 +1597,7 @@ export default defineBackground(() => {
       });
 
       // Keep message channel open for panel RPCs
-      if (msg && typeof msg === 'object' && msg.type.startsWith('PANEL_')) {
+      if (msg && typeof msg === 'object' && typeof msg.type === 'string' && msg.type.startsWith('PANEL_')) {
         return true;
       }
       return false;
@@ -1633,15 +1689,27 @@ export default defineBackground(() => {
       await refreshUsageQuota();
       const q = checkQuotaGuard(usage.data, config);
       if (!q.exceeded) {
-        pushLog(s, '5h 额度窗口已刷新，自动唤醒并恢复 Goal！', 'ok');
-        notifyUser('Gemini Agent 已自动唤醒', '5h 额度已重置，正在继续执行剩余任务。');
+        pushLog(s, '额度窗口已刷新，自动唤醒并恢复 Goal！', 'ok');
+        notifyUser('Gemini Agent 已自动唤醒', '额度已重置，正在继续执行剩余任务。');
         await resumeGoalForTab(tabId);
       } else {
-        // Retry in 2 minutes if server clock lags slightly
-        const retryAt = Date.now() + 2 * 60_000;
+        // Another pool may still be exhausted (e.g. 5h refreshed but weekly not): sleep until its
+        // refresh time; otherwise retry in 2 minutes in case the server clock lags slightly.
+        const now = Date.now();
+        const retryAt = q.wakeAt && q.wakeAt > now + 60_000 ? q.wakeAt : now + 2 * 60_000;
         s.quotaWakeAt = retryAt;
         chrome.alarms.create(alarm.name, { when: retryAt });
-        pushLog(s, `额度仍为 ${q.currentPct}%，2 分钟后重试唤醒`, 'warn');
+        const retryClock = new Date(retryAt).toLocaleString('zh-CN', {
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+        });
+        pushLog(
+          s,
+          `${describeQuotaPool(q.pool)} 额度仍为 ${q.currentPct}%，将于 ${retryClock} 再次尝试唤醒`,
+          'warn'
+        );
         broadcastSnapshot();
       }
     }

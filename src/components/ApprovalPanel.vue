@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue';
 import type { AgentConfig, ApprovalMode, TabSessionState } from '../core/types';
 import { getNormalizedMcpList } from '../core/state-machine';
+import { describeSessionAllowRule } from '../core/permission-guard';
 
 const props = defineProps<{
   config: AgentConfig;
@@ -15,6 +16,7 @@ const emit = defineEmits<{
   updateConfig: [patch: Partial<AgentConfig>];
   approvalDecision: [decision: 'allow_once' | 'allow_session' | 'deny', denyFeedback?: string];
   discoverMcps: [];
+  revokeSessionAllow: [rule: string];
 }>();
 
 const denyReason = ref('');
@@ -305,6 +307,30 @@ function addCustomMcp() {
         <option value="auto_safe">除黑名单高危操作外，其余全部自动放行</option>
         <option value="manual_all">全部交由人工审批</option>
       </select>
+    </div>
+
+    <div
+      v-if="session && session.sessionAllowList.length > 0"
+      class="row setting-row-divider"
+    >
+      <label class="label">本会话白名单（点 ✕ 撤销）</label>
+      <div
+        v-for="rule in session.sessionAllowList"
+        :key="rule"
+        style="display: flex; align-items: center; gap: 6px; font-size: 11.5px; margin-bottom: 4px"
+      >
+        <span style="flex: 1; word-break: break-all; color: var(--muted)">
+          {{ describeSessionAllowRule(rule) }}
+        </span>
+        <button
+          type="button"
+          class="text-action-btn"
+          title="撤销这条规则"
+          @click="emit('revokeSessionAllow', rule)"
+        >
+          ✕
+        </button>
+      </div>
     </div>
 
     <div

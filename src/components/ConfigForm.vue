@@ -540,6 +540,10 @@ const advancedSummary = computed(() => {
     </div>
 
     <div v-if="advancedOpen">
+      <div style="font-size: 11px; color: var(--muted); margin-bottom: 8px">
+        提示：目标、轮次、关键词、提示词、编排等 Goal 参数会在「开始 Goal」时锁定到该标签页；
+        修改对新 Goal 生效，或对已暂停的 Goal 点「继续」后生效。审批、额度、看门狗设置全局实时生效。
+      </div>
       <!-- Flow Parameters -->
       <div class="grid-2 row">
         <div>
@@ -587,6 +591,25 @@ const advancedSummary = computed(() => {
             "
           />
         </div>
+        <div>
+          <label class="label">周额度保护%（0=关）</label>
+          <input
+            type="number"
+            min="0"
+            max="100"
+            class="input"
+            :value="config.weeklyQuotaGuardPct"
+            @input="
+              setField(
+                'weeklyQuotaGuardPct',
+                Math.min(100, Math.max(0, Number(($event.target as HTMLInputElement).value) || 0))
+              )
+            "
+          />
+        </div>
+      </div>
+
+      <div class="grid-2 row">
         <div>
           <label class="label">步进暂停（每 N 轮停）</label>
           <input

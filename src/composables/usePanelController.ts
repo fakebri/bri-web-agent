@@ -1,4 +1,4 @@
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import {
   DEFAULT_CONFIG,
   type AgentConfig,
@@ -7,6 +7,7 @@ import {
   type TabSessionState,
 } from '../core/types';
 import { resolveSessionConfig } from '../core/state-machine';
+import type { SnapshotPatch } from '../background/snapshot-hub';
 
 export const TIER_MAP: Record<string, string> = {
   TIER_NEON: 'ULTRA',
@@ -32,6 +33,8 @@ export const THINKING_OPTIONS = [
 export interface UsePanelControllerOptions {
   autoReconnect?: boolean;
   emptySessionHint?: string;
+  /** 'gwa-sidepanel' (default) or 'gwa-overlay' for the in-page overlay (scoped to its own tab). */
+  portName?: 'gwa-sidepanel' | 'gwa-overlay';
 }
 
 const CONFIG_DEBOUNCE_MS = 250;
@@ -141,28 +144,45 @@ export function usePanelController(options?: UsePanelControllerOptions) {
 
   function applyRemoteSnapshot(remoteSnap: FullSnapshot) {
     if (!remoteSnap || typeof remoteSnap !== 'object') return;
+    snapshot.value = {
+      ...remoteSnap,
+      config: mergeIncomingConfig(remoteSnap.config),
+    };
+    hydratedOnce = true;
+  }
+
+  /** Keep in-progress local edits (IME / debounce window) on top of incoming remote config. */
+  function mergeIncomingConfig(remote: AgentConfig): AgentConfig {
     const protectLocalConfig =
       imeComposing || Date.now() < localConfigLockUntil || hasPendingConfig();
-
     if (protectLocalConfig && hydratedOnce) {
-      snapshot.value = {
-        ...remoteSnap,
-        config: {
-          ...remoteSnap.config,
-          ...snapshot.value.config,
-          ...pendingConfigPatch,
-        },
-      };
-    } else {
-      snapshot.value = {
-        ...remoteSnap,
-        config: {
-          ...remoteSnap.config,
-          ...pendingConfigPatch,
-        },
-      };
+      return { ...remote, ...snapshot.value.config, ...pendingConfigPatch };
     }
-    hydratedOnce = true;
+    return { ...remote, ...pendingConfigPatch };
+  }
+
+  /** Apply a diff pushed by the background snapshot hub (only changed globals/sessions). */
+  function applyRemotePatch(patch: SnapshotPatch) {
+    if (!patch || typeof patch !== 'object') return;
+    const next: FullSnapshot = { ...snapshot.value };
+    const g = patch.globals;
+    if (g) {
+      if ('activeTabId' in g) next.activeTabId = g.activeTabId ?? null;
+      if (g.usage) next.usage = g.usage;
+      if ('thinking' in g) next.thinking = g.thinking ?? null;
+      if (g.availableMcps) next.availableMcps = g.availableMcps;
+      if (g.config) next.config = mergeIncomingConfig(g.config);
+    }
+    if (patch.sessions) {
+      const sessions = { ...next.sessions };
+      for (const [rawId, view] of Object.entries(patch.sessions)) {
+        const id = Number(rawId);
+        if (view === null) delete sessions[id];
+        else sessions[id] = view;
+      }
+      next.sessions = sessions;
+    }
+    snapshot.value = next;
   }
 
   function sendBg<T = any>(msg: PanelToBgMessage): Promise<T | undefined> {
@@ -218,12 +238,15 @@ export function usePanelController(options?: UsePanelControllerOptions) {
       reconnectTimer = null;
     }
     try {
-      port = chrome.runtime.connect({ name: 'gwa-sidepanel' });
+      port = chrome.runtime.connect({ name: options?.portName || 'gwa-sidepanel' });
       port.onMessage.addListener((msg) => {
         if (msg && msg.type === 'SNAPSHOT' && msg.snapshot) {
           applyRemoteSnapshot(msg.snapshot);
+        } else if (msg && msg.type === 'PATCH') {
+          applyRemotePatch(msg as SnapshotPatch);
         }
       });
+      sendSubscription();
       port.onDisconnect.addListener(() => {
         port = null;
         if (!unmounted && options?.autoReconnect !== false) {
@@ -272,6 +295,16 @@ export function usePanelController(options?: UsePanelControllerOptions) {
     if (selectedTabId.value === null) return null;
     return snapshot.value.sessions[selectedTabId.value] || null;
   });
+
+  /** Ask the background for full detail of the tab being viewed (others arrive as lite views). */
+  function sendSubscription() {
+    const id = selectedTabId.value;
+    if (id === null || !port) return;
+    try {
+      port.postMessage({ type: 'SUBSCRIBE', tabIds: [id] });
+    } catch {}
+  }
+  watch(selectedTabId, () => sendSubscription());
 
   const isActiveSession = computed<boolean>(() => {
     const st = currentSession.value?.status;

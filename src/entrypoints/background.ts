@@ -29,6 +29,7 @@ import {
 import { buildSessionAllowRule, evaluateToolApproval } from '../core/permission-guard';
 import { detectResponseLoop } from '../core/watchdog';
 import { createSerialQueue, secondsUntil } from '../core/serial-queue';
+import { createSnapshotHub } from '../background/snapshot-hub';
 import {
   discoverLatestQuerySignature,
   fetchUsageQuotaRemote,
@@ -72,7 +73,6 @@ export default defineBackground(() => {
 
   const sessions = new Map<number, TabSessionState>();
   const sendingLocks = new Set<number>();
-  const panelPorts = new Set<chrome.runtime.Port>();
   let activeTabId: number | null = null;
   let initPromise: Promise<void> | null = null;
   let persistSessionsTimer: ReturnType<typeof setTimeout> | null = null;
@@ -80,7 +80,12 @@ export default defineBackground(() => {
   function serializeSessionsRecord(): Record<number, TabSessionState> {
     const record: Record<number, TabSessionState> = {};
     for (const [id, s] of sessions.entries()) {
-      record[id] = s;
+      // Persist only the tail of the (possibly huge) latest model text: after a SW restart it is
+      // only used for change detection, and the turn-completion snapshot uses the last 200 chars.
+      record[id] =
+        s.lastModelText && s.lastModelText.length > 4000
+          ? { ...s, lastModelText: s.lastModelText.slice(-4000) }
+          : s;
     }
     return record;
   }
@@ -191,30 +196,21 @@ export default defineBackground(() => {
 
   const lastObsSignature = new Map<number, string>();
 
+  const hub = createSnapshotHub(
+    () => ({ activeTabId, config, usage, thinking, availableMcps }),
+    () => sessions
+  );
+
   function buildSnapshot(): FullSnapshot {
-    return {
-      activeTabId,
-      config,
-      usage,
-      thinking,
-      availableMcps,
-      sessions: serializeSessionsRecord(),
-    };
+    return hub.buildFullSnapshot();
   }
 
   function broadcastSnapshot(persist = true, immediatePersist = false) {
     if (persist) {
       schedulePersistSessions(immediatePersist);
     }
-    if (panelPorts.size === 0) return;
-    const snap = buildSnapshot();
-    for (const port of panelPorts) {
-      try {
-        port.postMessage({ type: 'SNAPSHOT', snapshot: snap });
-      } catch {
-        panelPorts.delete(port);
-      }
-    }
+    // Coalesced, diff-based, per-port scoped push (see snapshot-hub.ts)
+    hub.schedule();
   }
 
   function notifyUser(title: string, message: string) {
@@ -1370,15 +1366,23 @@ export default defineBackground(() => {
 
   // ==================== Event Listeners ====================
   chrome.runtime.onConnect.addListener((port) => {
-    if (port.name === 'gwa-sidepanel') {
-      panelPorts.add(port);
-      initOnce().then(() => {
-        try {
-          port.postMessage({ type: 'SNAPSHOT', snapshot: buildSnapshot() });
-        } catch {}
+    if (port.name === 'gwa-sidepanel' || port.name === 'gwa-overlay') {
+      let added = false;
+      let pendingSubscribe: number[] | null = null;
+      port.onMessage.addListener((m: { type?: string; tabIds?: unknown }) => {
+        if (m?.type !== 'SUBSCRIBE' || !Array.isArray(m.tabIds)) return;
+        const ids = m.tabIds.map(Number).filter((n) => Number.isFinite(n));
+        if (added) hub.subscribe(port, ids);
+        else pendingSubscribe = ids;
       });
       port.onDisconnect.addListener(() => {
-        panelPorts.delete(port);
+        added = false;
+        hub.removePort(port);
+      });
+      initOnce().then(() => {
+        hub.addPort(port);
+        added = true;
+        if (pendingSubscribe) hub.subscribe(port, pendingSubscribe);
       });
     } else if (port.name === 'gwa-content-keepalive') {
       port.onMessage.addListener(() => {

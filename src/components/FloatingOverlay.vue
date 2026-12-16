@@ -41,6 +41,7 @@ const {
 } = usePanelController({
   autoReconnect: true,
   emptySessionHint: '等待页面连接…',
+  portName: 'gwa-overlay',
 });
 
 const expanded = ref(false);

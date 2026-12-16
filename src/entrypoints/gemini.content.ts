@@ -287,6 +287,15 @@ export default defineContentScript({
       createApp(FloatingOverlay).mount(mountEl);
     }
 
-    mountFloatingOverlay();
+    // Mount when the page is idle so the overlay never competes with Gemini's own startup work
+    // (the drawer itself is only rendered on demand via v-if when expanded).
+    const ric = (window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+    }).requestIdleCallback;
+    if (typeof ric === 'function') {
+      ric(() => mountFloatingOverlay(), { timeout: 2000 });
+    } else {
+      window.setTimeout(mountFloatingOverlay, 300);
+    }
   },
 });

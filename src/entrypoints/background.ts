@@ -27,14 +27,10 @@ import {
   snapshotGoalSpec,
 } from '../core/state-machine';
 import { buildSessionAllowRule, evaluateToolApproval } from '../core/permission-guard';
-import { detectResponseLoop } from '../core/watchdog';
+import { isTurnFinished, pickNextPromptKind, settleTurn } from '../core/engine/goal-engine';
 import { createSerialQueue, secondsUntil } from '../core/serial-queue';
 import { createSnapshotHub } from '../background/snapshot-hub';
-import {
-  discoverLatestQuerySignature,
-  fetchUsageQuotaRemote,
-  parseUsageResponse,
-} from '../adapters/usage-api';
+import { createUsageService } from '../background/usage-service';
 import {
   loadAvailableMcps,
   loadConfig,
@@ -48,9 +44,7 @@ import {
   saveConfig,
   saveRuntimeSessions,
   saveThinkingPref,
-  saveUsageCache,
   saveUsageIntervalMs,
-  saveUsageSignature,
   saveWizPrefix,
 } from '../storage/store';
 
@@ -346,193 +340,18 @@ export default defineBackground(() => {
     clearCooldownTimer(session.tabId);
   }
 
-  // ==================== Quota Polling ====================
-  async function findGeminiTabs(): Promise<chrome.tabs.Tab[]> {
-    try {
-      const tabs = (await chrome.tabs.query({ url: 'https://gemini.google.com/*' })).filter(
-        (t) => !t.discarded && t.id != null
-      );
-      tabs.sort((a, b) => {
-        if (a.id === activeTabId) return -1;
-        if (b.id === activeTabId) return 1;
-        return Number(Boolean(b.active)) - Number(Boolean(a.active));
-      });
-      return tabs;
-    } catch {
-      return [];
-    }
-  }
-
-  function extractAccountPrefixFromUrl(url?: string): string {
-    if (!url) return '';
-    try {
-      const m = new URL(url).pathname.match(/^(\/u\/\d+)(?:\/|$)/);
-      return m ? m[1] : '';
-    } catch {
-      return '';
-    }
-  }
-
-  async function fetchUsageInTabMainWorld(
-    tabId: number,
-    querySignature: string,
-    fallbackPrefix: string
-  ): Promise<{ ok: boolean; status?: number; text?: string; error?: string }> {
-    const execPromise = chrome.scripting
-      .executeScript({
-        target: { tabId },
-        world: 'MAIN',
-        args: [querySignature, fallbackPrefix],
-        func: async (sig: string, pref: string) => {
-          const ctrl = new AbortController();
-          const timer = setTimeout(() => ctrl.abort(), 8000);
-          try {
-            const m = location.pathname.match(/^(\/u\/\d+)(?:\/|$)/);
-            const cleanPrefix = (m ? m[1] : '') || (pref && pref.startsWith('/') ? pref : '');
-            const base = `${cleanPrefix}/_/BardChatUi/graphql`;
-            const win = window as unknown as {
-              __gwaXsrfCache?: { prefix: string; token: string; at: number };
-            };
-            const getToken = async (force = false) => {
-              const cached = win.__gwaXsrfCache;
-              if (
-                !force &&
-                cached &&
-                cached.prefix === cleanPrefix &&
-                Date.now() - cached.at < 20 * 60_000
-              ) {
-                return cached.token;
-              }
-              const r = await fetch(`${base}/xsrfToken`, {
-                credentials: 'include',
-                signal: ctrl.signal,
-              });
-              if (!r.ok) throw new Error(`XSRF HTTP ${r.status}`);
-              const raw = (await r.text()).trim().replace(/^\)\]\}'\s*/, '');
-              let tok = raw;
-              if (raw.startsWith('{')) {
-                try {
-                  const o = JSON.parse(raw);
-                  tok = o.token || o.xsrfToken || raw;
-                } catch {}
-              }
-              win.__gwaXsrfCache = { prefix: cleanPrefix, token: tok, at: Date.now() };
-              return tok;
-            };
-            const run = async (token: string) =>
-              fetch(`${base}/schemas/GEMINI_WEB_GRAPHQL/executeQuery`, {
-                method: 'POST',
-                credentials: 'include',
-                signal: ctrl.signal,
-                headers: {
-                  Accept: 'application/json',
-                  'Content-Type': 'application/json',
-                  'X-Framework-XSRF-Token': token,
-                },
-                body: JSON.stringify({
-                  querySignature: sig,
-                  variables: {
-                    includeUsageLimits: true,
-                    g1Request: { entrypoints: ['GEMINI_USAGE_SETTINGS_UPGRADE_BANNER'] },
-                    workspaceRequest: { recommendationsForSurfaceRequests: [] },
-                  },
-                }),
-              });
-            let token = await getToken(false);
-            let res = await run(token);
-            if (res.status === 400 || res.status === 401 || res.status === 403) {
-              token = await getToken(true);
-              res = await run(token);
-            }
-            const text = await res.text();
-            return { ok: res.ok, status: res.status, text };
-          } catch (err: any) {
-            return { ok: false, status: 0, error: err?.message || String(err) };
-          } finally {
-            clearTimeout(timer);
-          }
-        },
-      })
-      .then((results) => results?.[0]?.result || { ok: false, error: '页面脚本无返回' })
-      .catch((err) => ({ ok: false, error: err instanceof Error ? err.message : String(err) }));
-
-    const timeoutPromise = new Promise<{ ok: boolean; error: string }>((resolve) =>
-      setTimeout(() => resolve({ ok: false, error: '额度查询超时，请重试' }), 10_000)
-    );
-    return Promise.race([execPromise, timeoutPromise]);
-  }
-
-  async function refreshUsageQuota() {
-    if (usage.loading) return;
-    usage.loading = true;
-    usage.error = null;
-    broadcastSnapshot();
-
-    try {
-      const tabs = await findGeminiTabs();
-      const tabPrefix = tabs.map((t) => extractAccountPrefixFromUrl(t.url)).find(Boolean) || '';
-      const effectivePrefix = tabPrefix || wizPrefix;
-
-      // 1. Execute same-origin fetch directly in an open Gemini tab's MAIN world via chrome.scripting
-      //    (works immediately even right after extension reload without refreshing the page,
-      //     and carries genuine Sec-Fetch-Site: same-origin + Origin + cookies)
-      let lastError: string | null = null;
-      for (const tab of tabs) {
-        if (tab.id == null) continue;
-        let res = await fetchUsageInTabMainWorld(tab.id, usageSignature, effectivePrefix);
-        if (!res.ok) {
-          lastError = res.error || `HTTP ${res.status || 'ERR'}`;
-          continue;
-        }
-
-        const tryParse = (raw?: string) => {
-          try {
-            const cleaned = String(raw || '')
-              .trim()
-              .replace(/^\)\]\}'\s*/, '');
-            return parseUsageResponse(JSON.parse(cleaned));
-          } catch {
-            return null;
-          }
-        };
-
-        let parsed = tryParse(res.text);
-        if (!parsed) {
-          const newSig = await discoverLatestQuerySignature();
-          if (newSig && newSig !== usageSignature) {
-            usageSignature = newSig;
-            await saveUsageSignature(newSig);
-            res = await fetchUsageInTabMainWorld(tab.id, usageSignature, effectivePrefix);
-            if (res.ok) parsed = tryParse(res.text);
-          }
-        }
-
-        if (parsed) {
-          usage.data = parsed;
-          await saveUsageCache(parsed);
-          return;
-        }
-        lastError = '接口未返回用量数据（请确认已登录 Gemini）';
-      }
-
-      if (tabs.length > 0) {
-        throw new Error(lastError || '额度查询失败');
-      }
-
-      // 2. Fallback when no Gemini tab is open at all
-      const data = await fetchUsageQuotaRemote(effectivePrefix, usageSignature, async (newSig) => {
-        usageSignature = newSig;
-        await saveUsageSignature(newSig);
-      });
-      usage.data = data;
-      await saveUsageCache(data);
-    } catch (err) {
-      usage.error = err instanceof Error ? err.message : '获取失败';
-    } finally {
-      usage.loading = false;
-      broadcastSnapshot();
-    }
-  }
+  // ==================== Quota Polling (see usage-service.ts) ====================
+  const usageService = createUsageService({
+    usage,
+    getActiveTabId: () => activeTabId,
+    getWizPrefix: () => wizPrefix,
+    getSignature: () => usageSignature,
+    setSignature: (sig) => {
+      usageSignature = sig;
+    },
+    onChange: () => broadcastSnapshot(),
+  });
+  const refreshUsageQuota = () => usageService.refreshUsageQuota();
 
   // ==================== Goal Transitions ====================
   function stopSession(
@@ -1005,10 +824,13 @@ export default defineBackground(() => {
         return;
       }
 
-      const hasFinished =
-        !effectivelyGenerating &&
-        ((session.sawGeneratingInTurn && stableMs >= 2000) ||
-          (elapsed >= 8000 && snap !== session.preSendModelSnapshot && stableMs >= 2500));
+      const hasFinished = isTurnFinished({
+        effectivelyGenerating,
+        sawGeneratingInTurn: session.sawGeneratingInTurn,
+        stableMs,
+        elapsedMs: elapsed,
+        responseChanged: snap !== session.preSendModelSnapshot,
+      });
 
       if (hasFinished) {
         const latestText = obs.latestResponseText;
@@ -1019,168 +841,14 @@ export default defineBackground(() => {
           refreshUsageQuota();
         }
 
-        // 4a. Check verified completion keyword (when verification gate is active)
-        if (session.verificationTriggered) {
-          const verifiedMatch = checkKeywordMatch(signalText, config.verifiedKeyword, config);
-          if (verifiedMatch) {
-            if (config.requireHumanReviewOnDone) {
-              stopSession(
-                session,
-                'pending_review',
-                `第 ${session.currentRound} 轮通过强验证（命中 ${verifiedMatch}），等待你在侧边栏最终验收`,
-                true
-              );
-            } else {
-              stopSession(
-                session,
-                'completed',
-                `第 ${session.currentRound} 轮通过强验证（命中 ${verifiedMatch}），任务完成！`,
-                true
-              );
-            }
-            return;
-          }
-          // Model did not output verified keyword -> reset verificationTriggered so it continues fixing
-          session.verificationTriggered = false;
-          pushLog(session, '模型未输出最终验收词，继续推进修复与验证', 'warn');
-        }
-
-        // 4a-plan. Plan-First Gate: check [PLAN_READY] BEFORE stopKeywords so mentioning [GOAL_DONE] inside a plan never triggers completion/verification
-        if (config.planPauseKeyword.trim() && !session.planApproved) {
-          const planMatch = checkKeywordMatch(signalText, config.planPauseKeyword, config);
-          if (planMatch) {
-            stopSession(
-              session,
-              'pending_plan',
-              `第 ${session.currentRound} 轮方案已就绪（命中 ${planMatch}），请在浮窗/侧边栏点击「确认方案，开始执行」或提出修改意见`,
-              true
-            );
-            return;
-          }
-        }
-
-        // 4b. Check stop keyword (skipped while still awaiting plan approval in planFirstMode)
-        const inUnapprovedPlanPhase = config.planFirstMode && !session.planApproved;
-        const matchedKw = inUnapprovedPlanPhase
-          ? null
-          : checkKeywordMatch(signalText, config.stopKeywords, config);
-        if (matchedKw) {
-          if (config.verificationGate && !session.verificationTriggered) {
-            session.verificationTriggered = true;
-            pushLog(
-              session,
-              `第 ${session.currentRound} 轮命中「${matchedKw}」，触发独立子 Agent 交叉验收…`,
-              'info'
-            );
-            enterCooldown(session, Math.max(2, config.cooldownSec));
-            broadcastSnapshot();
-            return;
-          }
-          if (config.requireHumanReviewOnDone) {
-            stopSession(
-              session,
-              'pending_review',
-              `第 ${session.currentRound} 轮命中停止关键词「${matchedKw}」，已进入人工验收闸门`,
-              true
-            );
-          } else {
-            stopSession(
-              session,
-              'completed',
-              `第 ${session.currentRound} 轮命中停止关键词「${matchedKw}」，任务完成！`,
-              true
-            );
-          }
+        // Completion / gates / loop breaker / limits are decided by the pure goal engine
+        const outcome = settleTurn(session, config, latestText, signalText);
+        if (outcome.kind === 'stop') {
+          stopSession(session, outcome.status, outcome.reason, true);
           return;
         }
-
-        // 4c. Check [PLAN_READY] pause point even outside planFirstMode (e.g. user manually wrote [PLAN_READY] in prompt)
-        if (config.planPauseKeyword.trim() && session.planApproved) {
-          const planMatch = checkKeywordMatch(signalText, config.planPauseKeyword, config);
-          if (planMatch) {
-            session.planApproved = false;
-            stopSession(
-              session,
-              'pending_plan',
-              `第 ${session.currentRound} 轮命中计划停顿词「${planMatch}」，请确认方案后开始执行或提出修改意见`,
-              true
-            );
-            return;
-          }
-        }
-
-        // 4d. Loop breaker check
-        const loopCheck = detectResponseLoop(
-          latestText,
-          session.recentResponses,
-          config.loopSimilarityThreshold
-        );
-        session.recentResponses.push(latestText.slice(-2000));
-        if (session.recentResponses.length > 5) {
-          session.recentResponses.shift();
-        }
-
-        if (loopCheck.isLoop) {
-          session.consecutiveLoopHits += 1;
-          pushLog(
-            session,
-            `看门狗检测到回复与前轮高度相似 (相似度 ${Math.round(loopCheck.maxSimilarity * 100)}%, 第 ${session.consecutiveLoopHits}/${config.maxConsecutiveLoops} 次)`,
-            'warn'
-          );
-          if (session.consecutiveLoopHits >= config.maxConsecutiveLoops) {
-            stopSession(
-              session,
-              'paused',
-              `死循环熔断：连续 ${session.consecutiveLoopHits} 轮原地打转，已自动暂停等待人工介入`,
-              true
-            );
-            return;
-          }
-          // Auto inject reflection prompt if user didn't already queue a manual steering prompt
-          if (!session.steeringQueue.trim()) {
-            session.steeringQueue = config.reflectionPrompt;
-            pushLog(session, '已自动排入看门狗反思纠偏指令，下一轮发送', 'warn');
-          }
-        } else {
-          session.consecutiveLoopHits = 0;
-        }
-
-        // 4e. Check max rounds
-        const maxR = Number(config.maxRounds) || 0;
-        if (maxR > 0 && session.currentRound >= maxR) {
-          if (config.requireHumanReviewOnDone) {
-            stopSession(
-              session,
-              'pending_review',
-              `已跑满设定的 ${session.currentRound}/${maxR} 轮，等待你在侧边栏验收或打回继续`,
-              true
-            );
-          } else {
-            stopSession(
-              session,
-              'completed',
-              `已完成设定的 ${session.currentRound}/${maxR} 轮，自动停止`,
-              true
-            );
-          }
-          return;
-        }
-
-        // 4f. Step mode pause every N rounds
-        const stepN = Number(config.stepEveryNRounds) || 0;
-        if (stepN > 0 && session.currentRound % stepN === 0) {
-          stopSession(
-            session,
-            'paused',
-            `步进模式：已完成第 ${session.currentRound} 轮（每 ${stepN} 轮暂停），请 Review 后继续`,
-            true
-          );
-          return;
-        }
-
-        // 4g. Enter cooldown
-        enterCooldown(session, Math.max(1, Number(config.cooldownSec) || 4));
-        pushLog(session, `第 ${session.currentRound} 轮完成，${session.cooldownLeft} 秒后进入下一轮…`);
+        enterCooldown(session, outcome.seconds);
+        if (outcome.log) pushLog(session, outcome.log);
         broadcastSnapshot();
       }
       return;
@@ -1220,13 +888,14 @@ export default defineBackground(() => {
       if (remainingMs <= 0) {
         clearCooldownTimer(tabId);
         // Priority: 1) verification gate prompt 2) manual/watchdog steering queue 3) normal continuePrompt
-        if (session.verificationTriggered) {
+        const nextKind = pickNextPromptKind(session);
+        if (nextKind === 'verification') {
           await triggerNextRound(
             session,
             buildVerificationPrompt(config),
             '发送独立子 Agent 交叉验收指令'
           );
-        } else if (session.steeringQueue.trim()) {
+        } else if (nextKind === 'steering') {
           const steer = session.steeringQueue.trim();
           session.steeringQueue = '';
           await triggerNextRound(session, steer, '发送插队纠偏指令');

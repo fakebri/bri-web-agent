@@ -1,0 +1,144 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { DEFAULT_CONFIG, type AgentConfig, type TabSessionState } from '../src/core/types';
+import { createInitialSession } from '../src/core/state-machine';
+import { isTurnFinished, pickNextPromptKind, settleTurn } from '../src/core/engine/goal-engine';
+
+function cfg(overrides: Partial<AgentConfig> = {}): AgentConfig {
+  return { ...DEFAULT_CONFIG, ...overrides };
+}
+
+function session(overrides: Partial<TabSessionState> = {}): TabSessionState {
+  return { ...createInitialSession(1), status: 'waiting_gen', currentRound: 1, planApproved: true, ...overrides };
+}
+
+const uniq = (n: number) => `第 ${n} 轮：完成了模块 ${n} 的改造，涉及文件 src/m${n}.ts，新增测试 ${n * 7} 条。`;
+
+describe('goal-engine: isTurnFinished', () => {
+  const base = { effectivelyGenerating: false, sawGeneratingInTurn: true, stableMs: 2500, elapsedMs: 9000, responseChanged: true };
+  it('finishes after generation stopped and text was stable for 2s', () => {
+    assert.equal(isTurnFinished(base), true);
+  });
+  it('never finishes while generating', () => {
+    assert.equal(isTurnFinished({ ...base, effectivelyGenerating: true }), false);
+  });
+  it('waits for stability', () => {
+    assert.equal(isTurnFinished({ ...base, stableMs: 1500 }), false);
+  });
+  it('accepts a changed response without observed generation after 8s', () => {
+    assert.equal(isTurnFinished({ ...base, sawGeneratingInTurn: false, elapsedMs: 8500 }), true);
+    assert.equal(isTurnFinished({ ...base, sawGeneratingInTurn: false, elapsedMs: 5000 }), false);
+    assert.equal(isTurnFinished({ ...base, sawGeneratingInTurn: false, responseChanged: false }), false);
+  });
+});
+
+describe('goal-engine: settleTurn completion paths', () => {
+  it('stop keyword with verification gate -> verification round first, then review', () => {
+    const c = cfg({ verificationGate: true, requireHumanReviewOnDone: true });
+    const s = session();
+    const first = settleTurn(s, c, '全部完成\n[GOAL_DONE]', '全部完成\n[GOAL_DONE]');
+    assert.equal(first.kind, 'cooldown');
+    assert.equal(s.verificationTriggered, true);
+    assert.equal(pickNextPromptKind(s), 'verification');
+
+    s.currentRound = 2;
+    const second = settleTurn(s, c, '验收通过\n[VERIFIED_DONE]', '验收通过\n[VERIFIED_DONE]');
+    assert.deepEqual(second.kind === 'stop' && second.status, 'pending_review');
+  });
+
+  it('verification without verified keyword resets the gate and keeps going', () => {
+    const c = cfg({ verificationGate: true });
+    const s = session({ verificationTriggered: true });
+    const out = settleTurn(s, c, uniq(1), uniq(1));
+    assert.equal(out.kind, 'cooldown');
+    assert.equal(s.verificationTriggered, false);
+    assert.ok(s.logs.some((l) => l.msg.includes('未输出最终验收词')));
+  });
+
+  it('completes directly when gates are off', () => {
+    const c = cfg({ verificationGate: false, requireHumanReviewOnDone: false });
+    const out = settleTurn(session(), c, 'ok\n[GOAL_DONE]', 'ok\n[GOAL_DONE]');
+    assert.equal(out.kind === 'stop' && out.status, 'completed');
+  });
+
+  it('ignores the stop keyword when it only appears inside code (signal text stripped)', () => {
+    const c = cfg({ verificationGate: false, requireHumanReviewOnDone: false });
+    const out = settleTurn(session(), c, '示例 ```\n[GOAL_DONE]\n```', '示例 ');
+    assert.equal(out.kind, 'cooldown');
+  });
+});
+
+describe('goal-engine: plan gate', () => {
+  it('pauses for plan approval and does not complete on [GOAL_DONE] mentioned in the plan', () => {
+    const c = cfg({ planFirstMode: true });
+    const s = session({ planApproved: false });
+    const text = '方案如下……完成后会输出\n[GOAL_DONE]\n[PLAN_READY]';
+    const out = settleTurn(s, c, text, text);
+    assert.equal(out.kind === 'stop' && out.status, 'pending_plan');
+  });
+
+  it('in plan-first mode, [GOAL_DONE] alone before approval keeps researching', () => {
+    const c = cfg({ planFirstMode: true });
+    const s = session({ planApproved: false });
+    const out = settleTurn(s, c, '调研中\n[GOAL_DONE]', '调研中\n[GOAL_DONE]');
+    assert.equal(out.kind, 'cooldown');
+  });
+
+  it('a later [PLAN_READY] after approval pauses again and revokes approval', () => {
+    const s = session({ planApproved: true });
+    const out = settleTurn(s, cfg(), '第二阶段方案\n[PLAN_READY]', '第二阶段方案\n[PLAN_READY]');
+    assert.equal(out.kind === 'stop' && out.status, 'pending_plan');
+    assert.equal(s.planApproved, false);
+  });
+});
+
+describe('goal-engine: loop breaker, limits, step mode', () => {
+  const repeated = '抱歉，当前无法访问目标目录，请先确认路径权限设置是否正确后再继续执行。';
+
+  it('injects the reflection prompt on the first loop hit and fuses on the limit', () => {
+    const c = cfg({ maxConsecutiveLoops: 2, maxRounds: 0 });
+    const s = session({ recentResponses: [repeated] });
+    const first = settleTurn(s, c, repeated, repeated);
+    assert.equal(first.kind, 'cooldown');
+    assert.equal(s.consecutiveLoopHits, 1);
+    assert.equal(s.steeringQueue, c.reflectionPrompt);
+    assert.equal(pickNextPromptKind(s), 'steering');
+
+    const second = settleTurn(s, c, repeated, repeated);
+    assert.equal(second.kind === 'stop' && second.status, 'paused');
+  });
+
+  it('does not overwrite a steering prompt the user already queued', () => {
+    const s = session({ recentResponses: [repeated], steeringQueue: '用户指令' });
+    settleTurn(s, cfg({ maxConsecutiveLoops: 3 }), repeated, repeated);
+    assert.equal(s.steeringQueue, '用户指令');
+  });
+
+  it('resets the loop counter on real progress and keeps only the last 5 responses', () => {
+    const s = session({ consecutiveLoopHits: 1 });
+    for (let i = 1; i <= 7; i++) {
+      s.currentRound = i;
+      settleTurn(s, cfg({ maxRounds: 0 }), uniq(i), uniq(i));
+    }
+    assert.equal(s.consecutiveLoopHits, 0);
+    assert.equal(s.recentResponses.length, 5);
+  });
+
+  it('stops for review at max rounds', () => {
+    const out = settleTurn(session({ currentRound: 8 }), cfg({ maxRounds: 8 }), uniq(8), uniq(8));
+    assert.equal(out.kind === 'stop' && out.status, 'pending_review');
+  });
+
+  it('pauses every N rounds in step mode', () => {
+    const c = cfg({ stepEveryNRounds: 3, maxRounds: 0 });
+    assert.equal(settleTurn(session({ currentRound: 2 }), c, uniq(2), uniq(2)).kind, 'cooldown');
+    const out = settleTurn(session({ currentRound: 3 }), c, uniq(3), uniq(3));
+    assert.equal(out.kind === 'stop' && out.status, 'paused');
+  });
+
+  it('otherwise schedules the next round after the configured cooldown', () => {
+    const out = settleTurn(session({ currentRound: 2 }), cfg({ cooldownSec: 6, maxRounds: 0 }), uniq(2), uniq(2));
+    assert.deepEqual(out, { kind: 'cooldown', seconds: 6, log: '第 2 轮完成，6 秒后进入下一轮…' });
+  });
+});

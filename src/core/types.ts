@@ -208,7 +208,11 @@ export interface TabSessionState {
   isTaskMode: boolean;
   status: AgentStatus;
   currentRound: number;
-  cooldownLeft: number;
+  cooldownLeft: number; // Display only (seconds, rounded up); source of truth is cooldownUntil
+  cooldownUntil?: number; // Epoch ms when the cooldown ends (0 = none)
+  pausedByPathSwitch?: boolean; // Paused because user switched to another chat; auto-resume on return
+  lastAutoAllowed?: { id: string; at: number } | null; // Debounce re-clicking the same approval card
+  lastStallReloadAt?: number; // Epoch ms of last watchdog tab reload
   stopReason: string;
   lockedPath: string | null;
   verifiedTaskPath: string | null;

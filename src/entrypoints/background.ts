@@ -28,6 +28,7 @@ import {
 } from '../core/state-machine';
 import { buildSessionAllowRule, evaluateToolApproval } from '../core/permission-guard';
 import { detectResponseLoop } from '../core/watchdog';
+import { createSerialQueue, secondsUntil } from '../core/serial-queue';
 import {
   discoverLatestQuerySignature,
   fetchUsageQuotaRemote,
@@ -71,9 +72,6 @@ export default defineBackground(() => {
 
   const sessions = new Map<number, TabSessionState>();
   const sendingLocks = new Set<number>();
-  const lastAutoAllowedPrompt = new Map<number, { id: string; at: number }>();
-  const lastStallReloadAt = new Map<number, number>();
-  const pausedByPathSwitch = new Set<number>();
   const panelPorts = new Set<chrome.runtime.Port>();
   let activeTabId: number | null = null;
   let initPromise: Promise<void> | null = null;
@@ -158,6 +156,13 @@ export default defineBackground(() => {
         }
 
         await hydratePersistedSessions();
+
+        // Service worker restarted mid-cooldown: re-arm wall-clock wake-ups (timers do not survive)
+        for (const s of sessions.values()) {
+          if (s.status === 'cooldown') {
+            scheduleCooldownWake(s.tabId, s.cooldownUntil || Date.now());
+          }
+        }
 
         // Open side panel on toolbar icon click (Chromium MV3)
         chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => {});
@@ -257,6 +262,70 @@ export default defineBackground(() => {
     } catch {
       return null;
     }
+  }
+
+  // ==================== Per-tab serial task queue ====================
+  // Heartbeats (1s + fast TPS beats), the alarm tick, cooldown wake-ups and panel actions all
+  // mutate the same session across `await`s. Running them strictly one at a time per tab removes
+  // re-entrancy races (double-counted retries, double sends, status overwritten mid-flight).
+  // Heartbeats are coalesced (latest observation wins) so slow steps never build a backlog.
+  // NOTE: never `await runTabTask(sameTab, …)` from inside a task of that tab (would deadlock).
+  const tabQueue = createSerialQueue<number, DomObservation>();
+
+  function runTabTask<T>(tabId: number, fn: () => Promise<T>): Promise<T> {
+    return tabQueue.run(tabId, fn);
+  }
+
+  function enqueueObservation(tabId: number, obs: DomObservation): Promise<void> {
+    return tabQueue.coalesce(tabId, obs, (latest) => processObservation(tabId, latest));
+  }
+
+  /** Pull a fresh observation from the tab and process it inside the tab queue. */
+  function pollTab(tabId: number): Promise<void> {
+    return runTabTask(tabId, async () => {
+      if (!sessions.has(tabId)) return;
+      const obs = await sendTabCommand<DomObservation>(tabId, { type: 'CMD_GET_OBS' });
+      if (obs) await processObservation(tabId, obs);
+    }).catch(() => {});
+  }
+
+  // ==================== Cooldown (wall-clock based) ====================
+  // Service-worker timers are not throttled like hidden-page timers, so the next round fires on
+  // time even when the Gemini tab is in the background. The 30s alarm tick remains a fallback.
+  const cooldownTimers = new Map<number, ReturnType<typeof setTimeout>>();
+
+  function clearCooldownTimer(tabId: number) {
+    const t = cooldownTimers.get(tabId);
+    if (t !== undefined) {
+      clearTimeout(t);
+      cooldownTimers.delete(tabId);
+    }
+  }
+
+  function scheduleCooldownWake(tabId: number, at: number) {
+    clearCooldownTimer(tabId);
+    const delay = Math.max(0, at - Date.now()) + 60;
+    cooldownTimers.set(
+      tabId,
+      setTimeout(() => {
+        cooldownTimers.delete(tabId);
+        if (sessions.get(tabId)?.status === 'cooldown') void pollTab(tabId);
+      }, delay)
+    );
+  }
+
+  function enterCooldown(session: TabSessionState, seconds: number) {
+    const sec = Math.max(1, Math.round(Number(seconds) || 1));
+    session.status = 'cooldown';
+    session.cooldownLeft = sec;
+    session.cooldownUntil = Date.now() + sec * 1000;
+    scheduleCooldownWake(session.tabId, session.cooldownUntil);
+  }
+
+  function clearCooldown(session: TabSessionState) {
+    session.cooldownLeft = 0;
+    session.cooldownUntil = 0;
+    clearCooldownTimer(session.tabId);
   }
 
   // ==================== Quota Polling ====================
@@ -456,7 +525,10 @@ export default defineBackground(() => {
   ) {
     session.status = status;
     session.stopReason = reason;
-    session.cooldownLeft = 0;
+    clearCooldown(session);
+    // Any new stop supersedes an earlier “paused by chat switch” (the path-switch branch
+    // re-marks it right after calling stopSession), so e.g. a step-mode pause never auto-resumes.
+    session.pausedByPathSwitch = false;
     if (status !== 'waiting_approval') {
       session.pendingApproval = null;
     }
@@ -543,7 +615,7 @@ export default defineBackground(() => {
         session.runningSubagentsCount = obs.runningSubagentsCount || 0;
         session.status = 'waiting_gen';
         session.sawGeneratingInTurn = true;
-        session.cooldownLeft = 0;
+        clearCooldown(session);
         session.lastModelChangeAt = Date.now();
         pushLog(
           session,
@@ -563,7 +635,7 @@ export default defineBackground(() => {
       session.turnStartedAt = Date.now();
       session.lastModelText = obs.latestResponseText;
       session.lastModelChangeAt = Date.now();
-      session.cooldownLeft = 0;
+      clearCooldown(session);
 
       pushLog(session, `第 ${session.currentRound} 轮：${label}`, 'info');
       broadcastSnapshot();
@@ -579,6 +651,11 @@ export default defineBackground(() => {
       );
 
       if (!sendRes || !sendRes.ok) {
+        if (session.status !== 'waiting_gen') {
+          // User paused/stopped while the prompt was being filled: keep their decision
+          session.currentRound = Math.max(0, session.currentRound - 1);
+          return;
+        }
         const errCode = sendRes?.error || '发送指令失败';
         if (errCode === 'INPUT_NOT_EMPTY') {
           session.currentRound = Math.max(0, session.currentRound - 1);
@@ -589,8 +666,7 @@ export default defineBackground(() => {
           if (session.consecutiveFailures >= 2) {
             stopSession(session, 'stopped', `连续发送失败，已停止：${errCode}`, true);
           } else {
-            session.status = 'cooldown';
-            session.cooldownLeft = Math.max(3, Number(config.cooldownSec) || 4);
+            enterCooldown(session, Math.max(3, Number(config.cooldownSec) || 4));
           }
         }
       } else {
@@ -669,7 +745,7 @@ export default defineBackground(() => {
       if (obs.approvalPrompt) {
         const prompt = obs.approvalPrompt;
         const alreadyPendingSame = session.pendingApproval?.id === prompt.id;
-        const recentAuto = lastAutoAllowedPrompt.get(tabId);
+        const recentAuto = session.lastAutoAllowed;
         const recentlyAllowedSame =
           recentAuto && recentAuto.id === prompt.id && Date.now() - recentAuto.at < 3500;
 
@@ -692,7 +768,7 @@ export default defineBackground(() => {
             decision: 'allow',
           });
           if (clicked?.ok) {
-            lastAutoAllowedPrompt.set(tabId, { id: prompt.id, at: Date.now() });
+            session.lastAutoAllowed = { id: prompt.id, at: Date.now() };
             pushLog(
               session,
               `${isRunning ? '自动放行' : '全局自动放行'}工具「${prompt.toolName.slice(0, 40)}」(${evalRes.matchedRule})`,
@@ -748,10 +824,10 @@ export default defineBackground(() => {
       // Auto-resume if user briefly switched to another chat/subagent and returned to the original conversation
       if (
         session.status === 'paused' &&
-        pausedByPathSwitch.has(tabId) &&
+        session.pausedByPathSwitch &&
         isConversationPathCompatible(session, obs.pathname)
       ) {
-        pausedByPathSwitch.delete(tabId);
+        session.pausedByPathSwitch = false;
         session.status = 'waiting_gen';
         session.stopReason = '';
         session.lastModelChangeAt = Date.now();
@@ -766,13 +842,14 @@ export default defineBackground(() => {
 
     // 1. Check conversation path lock (prevent sending prompts into the wrong chat on the same tab)
     if (!isConversationPathCompatible(session, obs.pathname)) {
-      pausedByPathSwitch.add(tabId);
       stopSession(
         session,
         'paused',
         '已切到其他对话，为防把续跑指令发错对话已暂挂（切回原对话自动恢复，或新开标签页看其他对话）',
         false
       );
+      session.pausedByPathSwitch = true;
+      schedulePersistSessions(true);
       return;
     }
 
@@ -798,8 +875,7 @@ export default defineBackground(() => {
           broadcastSnapshot();
           return;
         } else {
-          session.status = 'cooldown';
-          session.cooldownLeft = Math.max(3, config.cooldownSec);
+          enterCooldown(session, Math.max(3, config.cooldownSec));
           broadcastSnapshot();
           return;
         }
@@ -860,8 +936,7 @@ export default defineBackground(() => {
           pushLog(session, '页面刷新后检测到本轮回复已生成完毕，继续结算…', 'ok');
         } else {
           // Interrupted turn produced no response -> re-drive via short cooldown
-          session.status = 'cooldown';
-          session.cooldownLeft = Math.max(2, Number(config.cooldownSec) || 4);
+          enterCooldown(session, Math.max(2, Number(config.cooldownSec) || 4));
           pushLog(session, '页面刷新恢复完成，准备重新推进当前目标…', 'info');
           broadcastSnapshot(true, true);
           return;
@@ -877,7 +952,7 @@ export default defineBackground(() => {
         const stalledSec = Math.round((isThinkingStall ? stableMs : elapsed) / 1000);
         const reason = isThinkingStall ? '卡思考/生成假死' : '发送后页面无响应';
         const maxReloads = Math.max(1, config.maxAutoRetries || 2);
-        const lastReload = lastStallReloadAt.get(tabId) || 0;
+        const lastReload = session.lastStallReloadAt || 0;
         if (
           config.autoReloadOnStall !== false &&
           session.consecutiveRetries < maxReloads &&
@@ -888,7 +963,7 @@ export default defineBackground(() => {
           session.lastModelChangeAt = Date.now();
           session.sawGeneratingInTurn = false;
           session.pendingStallRecovery = true;
-          lastStallReloadAt.set(tabId, Date.now());
+          session.lastStallReloadAt = Date.now();
           pushLog(
             session,
             `看门狗捕获「${reason}」（已持续 ${stalledSec}s），自动刷新页面恢复 (${session.consecutiveRetries}/${maxReloads})…`,
@@ -976,8 +1051,7 @@ export default defineBackground(() => {
               `第 ${session.currentRound} 轮命中「${matchedKw}」，触发独立子 Agent 交叉验收…`,
               'info'
             );
-            session.status = 'cooldown';
-            session.cooldownLeft = Math.max(2, config.cooldownSec);
+            enterCooldown(session, Math.max(2, config.cooldownSec));
             broadcastSnapshot();
             return;
           }
@@ -1084,8 +1158,7 @@ export default defineBackground(() => {
         }
 
         // 4g. Enter cooldown
-        session.status = 'cooldown';
-        session.cooldownLeft = Math.max(1, Number(config.cooldownSec) || 4);
+        enterCooldown(session, Math.max(1, Number(config.cooldownSec) || 4));
         pushLog(session, `第 ${session.currentRound} 轮完成，${session.cooldownLeft} 秒后进入下一轮…`);
         broadcastSnapshot();
       }
@@ -1097,7 +1170,7 @@ export default defineBackground(() => {
       if (obs.isGenerating || waitingSubagents) {
         session.status = 'waiting_gen';
         session.sawGeneratingInTurn = true;
-        session.cooldownLeft = 0;
+        clearCooldown(session);
         session.lastModelChangeAt = Date.now();
         broadcastSnapshot();
         return;
@@ -1110,14 +1183,21 @@ export default defineBackground(() => {
         session.lastModelChangeAt = Date.now();
         session.status = 'waiting_gen';
         session.sawGeneratingInTurn = true;
-        session.cooldownLeft = 0;
+        clearCooldown(session);
         pushLog(session, '冷却期间检测到本轮回复仍有更新，返回等待并重新结算…', 'info');
         broadcastSnapshot();
         return;
       }
 
-      session.cooldownLeft -= 1;
-      if (session.cooldownLeft <= 0) {
+      // Time-based countdown: independent of how often heartbeats arrive (hidden tabs get their
+      // timers throttled to ~1/min, so counting heartbeats made background cooldowns take minutes).
+      if (!session.cooldownUntil) {
+        session.cooldownUntil = Date.now() + Math.max(0, session.cooldownLeft || 0) * 1000;
+      }
+      const remainingMs = session.cooldownUntil - Date.now();
+      session.cooldownLeft = secondsUntil(session.cooldownUntil);
+      if (remainingMs <= 0) {
+        clearCooldownTimer(tabId);
         // Priority: 1) verification gate prompt 2) manual/watchdog steering queue 3) normal continuePrompt
         if (session.verificationTriggered) {
           await triggerNextRound(
@@ -1138,7 +1218,9 @@ export default defineBackground(() => {
           );
         }
       } else {
-        broadcastSnapshot();
+        // Timers are lost when the service worker restarts; make sure a wake-up is pending.
+        if (!cooldownTimers.has(tabId)) scheduleCooldownWake(tabId, session.cooldownUntil);
+        broadcastSnapshot(false);
       }
     }
   }
@@ -1170,6 +1252,7 @@ export default defineBackground(() => {
 
     session.currentRound = 0;
     session.stopReason = '';
+    session.pausedByPathSwitch = false;
     // Freeze Goal-scoped settings for this tab so later config edits (e.g. for another tab)
     // never change this Goal mid-run.
     session.goalSpec = snapshotGoalSpec(config);
@@ -1254,6 +1337,7 @@ export default defineBackground(() => {
     session.lockedPath = obs.pathname;
     if (obs.isTaskMode) session.verifiedTaskPath = obs.pathname;
     session.stopReason = '';
+    session.pausedByPathSwitch = false;
     session.consecutiveLoopHits = 0;
     session.consecutiveRetries = 0;
     session.pendingStallRecovery = false;
@@ -1278,8 +1362,7 @@ export default defineBackground(() => {
       session.steeringQueue = '';
       await triggerNextRound(session, steer, '发送人工确认/纠偏指令');
     } else {
-      session.status = 'cooldown';
-      session.cooldownLeft = immediate ? 1 : Math.max(1, Number(config.cooldownSec) || 4);
+      enterCooldown(session, immediate ? 1 : Math.max(1, Number(config.cooldownSec) || 4));
       pushLog(session, `已恢复 Goal，${session.cooldownLeft} 秒后进入下一轮`, 'ok');
       broadcastSnapshot(true, true);
     }
@@ -1306,12 +1389,12 @@ export default defineBackground(() => {
 
   chrome.runtime.onMessage.addListener(
     (msg: ContentToBgMessage | PanelToBgMessage, sender, sendResponse) => {
-      initOnce().then(async () => {
+      const handle = async () => {
         if (!msg || typeof msg !== 'object') return;
 
         // --- From Content Script ---
         if (msg.type === 'CONTENT_HEARTBEAT' && sender.tab?.id) {
-          await processObservation(sender.tab.id, msg.obs);
+          void enqueueObservation(sender.tab.id, msg.obs);
           return;
         }
         if (msg.type === 'CONTENT_THINKING_UPDATE') {
@@ -1365,7 +1448,6 @@ export default defineBackground(() => {
         if (msg.type === 'PANEL_STOP_ALL') {
           for (const s of sessions.values()) {
             if (isEmergencyStoppable(s.status)) {
-              pausedByPathSwitch.delete(s.tabId);
               stopSession(s, 'stopped', '全局急停：已停止所有未结束的 Agent');
             }
           }
@@ -1411,7 +1493,7 @@ export default defineBackground(() => {
               type: 'CMD_CLICK_APPROVAL',
               decision: 'allow',
             });
-            lastAutoAllowedPrompt.set(msg.tabId, { id: promptId, at: Date.now() });
+            s.lastAutoAllowed = { id: promptId, at: Date.now() };
             s.pendingApproval = null;
             if (wasGoalWaiting) {
               s.status = 'waiting_gen';
@@ -1430,13 +1512,12 @@ export default defineBackground(() => {
             }
           } else {
             await sendTabCommand(msg.tabId, { type: 'CMD_CLICK_APPROVAL', decision: 'deny' });
-            lastAutoAllowedPrompt.set(msg.tabId, { id: promptId, at: Date.now() });
+            s.lastAutoAllowed = { id: promptId, at: Date.now() };
             s.pendingApproval = null;
             if (wasGoalWaiting) {
               if (msg.denyFeedback?.trim()) {
                 s.steeringQueue = `【人工拒绝了工具「${toolName}」】原因：${msg.denyFeedback.trim()}。请换一种安全方式继续。`;
-                s.status = 'cooldown';
-                s.cooldownLeft = Math.max(2, sessionCfg.cooldownSec);
+                enterCooldown(s, Math.max(2, sessionCfg.cooldownSec));
                 pushLog(s, `人工拒绝工具「${toolName}」，已附说明自动继续`, 'warn');
               } else {
                 stopSession(s, 'paused', `人工拒绝了工具「${toolName}」，Goal 已暂停`);
@@ -1594,7 +1675,27 @@ export default defineBackground(() => {
           }
           return;
         }
-      });
+      };
+
+      // Panel actions that drive a tab's Goal run inside that tab's serial queue so they never
+      // interleave with heartbeat processing. Pause/stop stay immediate (synchronous state change).
+      const queuedTabId =
+        msg &&
+        typeof msg === 'object' &&
+        (msg.type === 'PANEL_START_GOAL' ||
+          msg.type === 'PANEL_RESUME_GOAL' ||
+          msg.type === 'PANEL_APPROVAL_DECISION' ||
+          msg.type === 'PANEL_PLAN_DECISION' ||
+          msg.type === 'PANEL_REVIEW_DECISION')
+          ? msg.tabId
+          : null;
+      initOnce()
+        .then(() => (queuedTabId !== null ? runTabTask(queuedTabId, handle) : handle()))
+        .catch(() => {
+          try {
+            sendResponse({ ok: false });
+          } catch {}
+        });
 
       // Keep message channel open for panel RPCs
       if (msg && typeof msg === 'object' && typeof msg.type === 'string' && msg.type.startsWith('PANEL_')) {
@@ -1617,11 +1718,10 @@ export default defineBackground(() => {
   });
 
   chrome.tabs.onRemoved.addListener((tabId) => {
-    lastStallReloadAt.delete(tabId);
-    lastAutoAllowedPrompt.delete(tabId);
     lastObsSignature.delete(tabId);
-    pausedByPathSwitch.delete(tabId);
     sendingLocks.delete(tabId);
+    clearCooldownTimer(tabId);
+    tabQueue.forget(tabId);
     if (sessions.delete(tabId)) {
       chrome.alarms.clear(`${ALARM_QUOTA_WAKE_PREFIX}${tabId}`).catch(() => {});
       if (activeTabId === tabId) {
@@ -1644,8 +1744,12 @@ export default defineBackground(() => {
     if (alarm.name === ALARM_TICK) {
       const stallMs = Math.max(30, config.stallTimeoutSec || 300) * 1000;
       const maxReloads = Math.max(1, config.maxAutoRetries || 2);
-      for (const s of sessions.values()) {
-        if (s.status === 'waiting_gen' || s.status === 'cooldown' || s.status === 'waiting_approval') {
+      const isTickable = (st: TabSessionState['status']) =>
+        st === 'waiting_gen' || st === 'cooldown' || st === 'waiting_approval';
+      const tickOne = (s: TabSessionState) =>
+        runTabTask(s.tabId, async () => {
+          // Status may have changed while this task was queued
+          if (sessions.get(s.tabId) !== s || !isTickable(s.status)) return;
           const obs = await sendTabCommand<DomObservation>(s.tabId, { type: 'CMD_GET_OBS' });
           if (obs) {
             await processObservation(s.tabId, obs);
@@ -1653,7 +1757,7 @@ export default defineBackground(() => {
             s.status === 'waiting_gen' &&
             config.autoReloadOnStall !== false &&
             Date.now() - s.lastModelChangeAt >= stallMs &&
-            Date.now() - (lastStallReloadAt.get(s.tabId) || 0) >= 15_000
+            Date.now() - (s.lastStallReloadAt || 0) >= 15_000
           ) {
             // Content script completely unresponsive (frozen page) — reload tab to recover
             if (s.consecutiveRetries < maxReloads) {
@@ -1662,7 +1766,7 @@ export default defineBackground(() => {
               s.lastModelChangeAt = Date.now();
               s.sawGeneratingInTurn = false;
               s.pendingStallRecovery = true;
-              lastStallReloadAt.set(s.tabId, Date.now());
+              s.lastStallReloadAt = Date.now();
               pushLog(
                 s,
                 `看门狗检测到页面彻底失联/卡死，自动刷新标签页恢复 (${s.consecutiveRetries}/${maxReloads})…`,
@@ -1676,8 +1780,9 @@ export default defineBackground(() => {
               stopSession(s, 'paused', '看门狗告警：页面持续失联/卡死且自动刷新未恢复，已暂停', true);
             }
           }
-        }
-      }
+        }).catch(() => {});
+      // Tabs are independent: tick them in parallel so one slow tab never delays the others
+      await Promise.all([...sessions.values()].filter((s) => isTickable(s.status)).map(tickOne));
       return;
     }
 
@@ -1687,31 +1792,34 @@ export default defineBackground(() => {
       if (!s || s.status !== 'waiting_quota') return;
 
       await refreshUsageQuota();
-      const q = checkQuotaGuard(usage.data, config);
-      if (!q.exceeded) {
-        pushLog(s, '额度窗口已刷新，自动唤醒并恢复 Goal！', 'ok');
-        notifyUser('Gemini Agent 已自动唤醒', '额度已重置，正在继续执行剩余任务。');
-        await resumeGoalForTab(tabId);
-      } else {
-        // Another pool may still be exhausted (e.g. 5h refreshed but weekly not): sleep until its
-        // refresh time; otherwise retry in 2 minutes in case the server clock lags slightly.
-        const now = Date.now();
-        const retryAt = q.wakeAt && q.wakeAt > now + 60_000 ? q.wakeAt : now + 2 * 60_000;
-        s.quotaWakeAt = retryAt;
-        chrome.alarms.create(alarm.name, { when: retryAt });
-        const retryClock = new Date(retryAt).toLocaleString('zh-CN', {
-          month: '2-digit',
-          day: '2-digit',
-          hour: '2-digit',
-          minute: '2-digit',
-        });
-        pushLog(
-          s,
-          `${describeQuotaPool(q.pool)} 额度仍为 ${q.currentPct}%，将于 ${retryClock} 再次尝试唤醒`,
-          'warn'
-        );
-        broadcastSnapshot();
-      }
+      await runTabTask(tabId, async () => {
+        if (sessions.get(tabId) !== s || s.status !== 'waiting_quota') return;
+        const q = checkQuotaGuard(usage.data, config);
+        if (!q.exceeded) {
+          pushLog(s, '额度窗口已刷新，自动唤醒并恢复 Goal！', 'ok');
+          notifyUser('Gemini Agent 已自动唤醒', '额度已重置，正在继续执行剩余任务。');
+          await resumeGoalForTab(tabId);
+        } else {
+          // Another pool may still be exhausted (e.g. 5h refreshed but weekly not): sleep until its
+          // refresh time; otherwise retry in 2 minutes in case the server clock lags slightly.
+          const now = Date.now();
+          const retryAt = q.wakeAt && q.wakeAt > now + 60_000 ? q.wakeAt : now + 2 * 60_000;
+          s.quotaWakeAt = retryAt;
+          chrome.alarms.create(alarm.name, { when: retryAt });
+          const retryClock = new Date(retryAt).toLocaleString('zh-CN', {
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+          });
+          pushLog(
+            s,
+            `${describeQuotaPool(q.pool)} 额度仍为 ${q.currentPct}%，将于 ${retryClock} 再次尝试唤醒`,
+            'warn'
+          );
+          broadcastSnapshot();
+        }
+      }).catch(() => {});
     }
   });
 

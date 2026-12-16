@@ -7,58 +7,51 @@ import ConfigForm from './ConfigForm.vue';
 import LogViewer from './LogViewer.vue';
 import TodoChecklist from './TodoChecklist.vue';
 import {
-  DEFAULT_CONFIG,
-  type AgentConfig,
-  type FullSnapshot,
-  type PanelToBgMessage,
-  type TabSessionState,
-} from '../core/types';
+  INTERVAL_OPTIONS,
+  THINKING_OPTIONS,
+  formatClock,
+  formatCredits,
+  formatPct,
+  formatResetTime,
+  formatTokens,
+  levelColor,
+  usePanelController,
+} from '../composables/usePanelController';
 
 const PREFS_KEY = 'gwa_pill_prefs_v1';
 
-const TIER_MAP: Record<string, string> = {
-  TIER_NEON: 'ULTRA',
-  TIER_ULTRA: 'ULTRA',
-  TIER_PRO: 'PRO',
-  TIER_PLUS: 'PLUS',
-  TIER_FREE: 'FREE',
-};
-
-const INTERVAL_OPTIONS = [
-  { label: '1分钟', ms: 60_000 },
-  { label: '3分钟', ms: 180_000 },
-  { label: '5分钟', ms: 300_000 },
-  { label: '10分钟', ms: 600_000 },
-];
-
-const THINKING_OPTIONS = [
-  { level: 1, label: '低' },
-  { level: 4, label: '中' },
-  { level: 2, label: '高' },
-];
-
-const snapshot = ref<FullSnapshot>({
-  activeTabId: null,
-  config: { ...DEFAULT_CONFIG },
-  usage: { loading: false, error: null, data: null, intervalMs: 180_000 },
-  thinking: null,
-  availableMcps: [],
-  sessions: {},
+const {
+  snapshot,
+  manualTabId,
+  discoveringMcps,
+  discoverMcpError,
+  sessionList,
+  selectedTabId,
+  currentSession,
+  isActiveSession,
+  anyApprovalCount,
+  anyReviewCount,
+  tierLabel,
+  maxRoundsText,
+  statusSummary,
+  sendBg,
+  onUpdateConfig,
+  onSetThinking,
+  onDiscoverMcps,
+} = usePanelController({
+  autoReconnect: true,
+  emptySessionHint: '等待页面连接…',
 });
 
 const expanded = ref(false);
 const activeView = ref<'usage' | 'goal' | 'tools' | 'tabs' | 'todo'>('usage');
 const lightTheme = ref(false);
-const manualTabId = ref<number | null>(null);
 const rootRef = ref<HTMLElement | null>(null);
 const customPos = ref<{ left: number; top: number } | null>(null);
 const isDragging = ref(false);
-const discoveringMcps = ref(false);
-const discoverMcpError = ref<string | null>(null);
 
-let port: chrome.runtime.Port | null = null;
-let reconnectTimer: number | null = null;
 let themeObserver: MutationObserver | null = null;
+let colorSchemeMql: MediaQueryList | null = null;
 let dragging = false;
 let moved = false;
 let startX = 0;
@@ -66,35 +59,27 @@ let startY = 0;
 let originLeft = 0;
 let originTop = 0;
 
-function sendBg(msg: PanelToBgMessage) {
-  return chrome.runtime.sendMessage(msg).catch(() => {});
-}
-
-function connectSnapshotPort() {
-  try {
-    port = chrome.runtime.connect({ name: 'gwa-sidepanel' });
-    port.onMessage.addListener((msg) => {
-      if (msg && msg.type === 'SNAPSHOT' && msg.snapshot) {
-        snapshot.value = msg.snapshot;
-      }
-    });
-    port.onDisconnect.addListener(() => {
-      port = null;
-      reconnectTimer = window.setTimeout(connectSnapshotPort, 3000);
-    });
-  } catch {}
-}
-
 function detectLightTheme(): boolean {
-  const cls = (document.body && document.body.className) || '';
-  if (cls.includes('dark-theme')) return false;
-  if (cls.includes('light-theme')) return true;
-  const bg = document.body ? getComputedStyle(document.body).backgroundColor : '';
-  const m = bg.match(/rgb\((\d+),\s*(\d+),\s*(\d+)/);
-  if (m) {
+  const htmlCls = document.documentElement?.className || '';
+  const bodyCls = document.body?.className || '';
+  const combinedCls = `${htmlCls} ${bodyCls}`;
+  if (combinedCls.includes('dark-theme')) return false;
+  if (combinedCls.includes('light-theme')) return true;
+  const scheme =
+    document.documentElement?.getAttribute('data-theme') ||
+    document.body?.getAttribute('data-theme') ||
+    '';
+  if (/dark/i.test(scheme)) return false;
+  if (/light/i.test(scheme)) return true;
+  const bg =
+    (document.body && getComputedStyle(document.body).backgroundColor) ||
+    (document.documentElement && getComputedStyle(document.documentElement).backgroundColor) ||
+    '';
+  const m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([0-9.]+))?/);
+  if (m && (m[4] === undefined || Number(m[4]) > 0.1)) {
     return (Number(m[1]) + Number(m[2]) + Number(m[3])) / 3 > 128;
   }
-  return false;
+  return Boolean(window.matchMedia?.('(prefers-color-scheme: light)').matches);
 }
 
 function clampPosition(left: number, top: number) {
@@ -178,7 +163,7 @@ function onPointerUp(
 }
 
 function onKeyDown(e: KeyboardEvent) {
-  if (!e.isTrusted) return;
+  if (!e.isTrusted || e.isComposing) return;
   if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key.toLowerCase() === 'g') {
     e.preventDefault();
     expanded.value = !expanded.value;
@@ -197,20 +182,31 @@ function onResize() {
   }
 }
 
-onMounted(() => {
+function syncTheme() {
   lightTheme.value = detectLightTheme();
+}
+
+onMounted(() => {
+  syncTheme();
   loadPrefs();
-  connectSnapshotPort();
-  sendBg({ type: 'PANEL_GET_SNAPSHOT' }).then((res: any) => {
-    if (res && res.config) snapshot.value = res;
-  });
   window.addEventListener('keydown', onKeyDown, true);
   window.addEventListener('resize', onResize);
-  if (document.body) {
-    themeObserver = new MutationObserver(() => {
-      lightTheme.value = detectLightTheme();
+  themeObserver = new MutationObserver(syncTheme);
+  if (document.documentElement) {
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['class', 'data-theme', 'style'],
     });
-    themeObserver.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+  }
+  if (document.body) {
+    themeObserver.observe(document.body, {
+      attributes: true,
+      attributeFilter: ['class', 'data-theme', 'style'],
+    });
+  }
+  if (window.matchMedia) {
+    colorSchemeMql = window.matchMedia('(prefers-color-scheme: light)');
+    colorSchemeMql.addEventListener?.('change', syncTheme);
   }
 });
 
@@ -218,10 +214,7 @@ onUnmounted(() => {
   window.removeEventListener('keydown', onKeyDown, true);
   window.removeEventListener('resize', onResize);
   themeObserver?.disconnect();
-  if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
-  try {
-    port?.disconnect();
-  } catch {}
+  colorSchemeMql?.removeEventListener?.('change', syncTheme);
 });
 
 const rootStyle = computed(() => {
@@ -242,51 +235,6 @@ const rootStyle = computed(() => {
     right: 'auto',
     alignItems: 'flex-start',
   };
-});
-
-const sessionList = computed(() => Object.values(snapshot.value.sessions));
-
-const selectedTabId = computed<number | null>(() => {
-  const sessions = snapshot.value.sessions;
-  if (manualTabId.value !== null && sessions[manualTabId.value]) {
-    return manualTabId.value;
-  }
-  if (snapshot.value.activeTabId !== null && sessions[snapshot.value.activeTabId]) {
-    return snapshot.value.activeTabId;
-  }
-  const ids = Object.keys(sessions).map(Number);
-  return ids.length > 0 ? ids[0] : null;
-});
-
-const currentSession = computed<TabSessionState | null>(() => {
-  if (selectedTabId.value === null) return null;
-  return snapshot.value.sessions[selectedTabId.value] || null;
-});
-
-const isActiveSession = computed(() => {
-  const st = currentSession.value?.status;
-  return (
-    st === 'waiting_gen' ||
-    st === 'cooldown' ||
-    st === 'waiting_approval' ||
-    st === 'waiting_quota'
-  );
-});
-
-const anyApprovalCount = computed(
-  () => sessionList.value.filter((s) => Boolean(s.pendingApproval)).length
-);
-
-const anyReviewCount = computed(
-  () =>
-    sessionList.value.filter(
-      (s) => s.status === 'pending_review' || s.status === 'pending_plan'
-    ).length
-);
-
-const tierLabel = computed(() => {
-  const t = snapshot.value.usage.data?.subscriptionTier || '';
-  return TIER_MAP[t] || t || '';
 });
 
 const fiveHourly = computed(() => snapshot.value.usage.data?.fiveHourly || null);
@@ -342,10 +290,6 @@ const tpsChart = computed(() => {
   return { line, area, last, avgY };
 });
 
-const maxRoundsText = computed(() =>
-  snapshot.value.config.maxRounds > 0 ? String(snapshot.value.config.maxRounds) : '∞'
-);
-
 const goalPillText = computed(() => {
   const s = currentSession.value;
   const todoSuffix =
@@ -379,67 +323,6 @@ const goalPillColor = computed(() => {
   if (s.status === 'pending_review' || s.status === 'completed') return 'var(--accent)';
   return 'var(--warn)';
 });
-
-function formatPct(ratio: number | null, compact: boolean): string {
-  if (typeof ratio !== 'number' || Number.isNaN(ratio)) return '--';
-  const pct = ratio * 100;
-  if (pct === 0) return '0%';
-  if (pct < 1) return `${pct.toFixed(compact ? 1 : 2)}%`;
-  if (pct < 10) return `${pct.toFixed(1)}%`;
-  return `${Math.round(pct)}%`;
-}
-
-function formatCredits(num: number | null | undefined): string {
-  if (typeof num !== 'number' || Number.isNaN(num)) return '';
-  return `剩 ${num.toLocaleString('zh-CN')}`;
-}
-
-function formatTokens(num: number | null | undefined): string {
-  if (typeof num !== 'number' || !Number.isFinite(num) || num <= 0) return '0';
-  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(2)}M`;
-  if (num >= 10_000) return `${(num / 1000).toFixed(1)}k`;
-  if (num >= 1000) return `${(num / 1000).toFixed(1)}k`;
-  return String(num);
-}
-
-function formatResetTime(iso: string | null | undefined): string {
-  if (!iso) return '重置 --';
-  const target = new Date(iso);
-  if (Number.isNaN(target.getTime())) return '重置 --';
-  const now = new Date();
-  const diffMs = target.getTime() - now.getTime();
-  const sameDay =
-    target.getFullYear() === now.getFullYear() &&
-    target.getMonth() === now.getMonth() &&
-    target.getDate() === now.getDate();
-
-  const hh = String(target.getHours()).padStart(2, '0');
-  const mm = String(target.getMinutes()).padStart(2, '0');
-  const clock = sameDay ? `${hh}:${mm}` : `${target.getMonth() + 1}/${target.getDate()} ${hh}:${mm}`;
-
-  if (diffMs <= 0) return `重置 ${clock} (即将重置)`;
-  const totalMin = Math.ceil(diffMs / 60_000);
-  const days = Math.floor(totalMin / 1440);
-  const hours = Math.floor((totalMin % 1440) / 60);
-  const mins = totalMin % 60;
-
-  const countdown =
-    days > 0 ? `${days}天${hours}小时后` : hours > 0 ? `${hours}小时${mins}分后` : `${mins}分钟后`;
-  return `重置 ${clock} (${countdown})`;
-}
-
-function formatClock(ts: number | undefined): string {
-  if (!ts) return '--:--:--';
-  const d = new Date(ts);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
-}
-
-function levelColor(ratio: number | null): string {
-  if (typeof ratio !== 'number') return 'var(--muted)';
-  if (ratio >= 0.85) return 'var(--danger)';
-  if (ratio >= 0.6) return 'var(--warn)';
-  return 'var(--ok)';
-}
 
 const showGoalPill = computed(() => {
   const s = currentSession.value;
@@ -505,63 +388,9 @@ const usageDotColor = computed(() => {
   return levelColor(maxRatio);
 });
 
-const statusSummary = computed(() => {
-  const s = currentSession.value;
-  if (!s) return '等待页面连接…';
-  if (s.status === 'waiting_gen') {
-    if (snapshot.value.config.waitForSubagents !== false && s.runningSubagentsCount > 0) {
-      return `检测到 ${s.runningSubagentsCount} 个子 Agent 仍在后台运行，等待全部完成后再继续…`;
-    }
-    return `正在等待第 ${s.currentRound}/${maxRoundsText.value} 轮生成完成…`;
-  }
-  if (s.status === 'cooldown') {
-    return `第 ${s.currentRound}/${maxRoundsText.value} 轮完成，${s.cooldownLeft} 秒后进入下一轮`;
-  }
-  if (s.status === 'waiting_quota' && s.quotaWakeAt) {
-    const t = new Date(s.quotaWakeAt).toLocaleTimeString('zh-CN', {
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-    return `额度休眠中：预计 ${t} 重置后自动唤醒续跑`;
-  }
-  return s.stopReason || `${s.isTaskMode ? '任务模式' : '对话模式'} · 待机中`;
-});
-
 function onSelectInterval(e: Event) {
   const val = Number((e.target as HTMLSelectElement).value) || 60_000;
   sendBg({ type: 'PANEL_SET_USAGE_INTERVAL', intervalMs: val });
-}
-
-function onUpdateConfig(patch: Partial<AgentConfig>) {
-  snapshot.value.config = { ...snapshot.value.config, ...patch };
-  sendBg({ type: 'PANEL_UPDATE_CONFIG', patch });
-}
-
-function onSetThinking(level: number | null) {
-  const opt = THINKING_OPTIONS.find((o) => o.level === level);
-  const pref = opt ? { level: opt.level, label: opt.label, updatedAt: Date.now() } : null;
-  snapshot.value.thinking = pref;
-  sendBg({ type: 'PANEL_SET_THINKING', pref });
-}
-
-async function onDiscoverMcps() {
-  discoveringMcps.value = true;
-  discoverMcpError.value = null;
-  try {
-    const res: any = await sendBg({
-      type: 'PANEL_DISCOVER_MCPS',
-      tabId: selectedTabId.value ?? undefined,
-    });
-    if (res?.ok && Array.isArray(res.tools)) {
-      snapshot.value.availableMcps = res.tools;
-    } else {
-      discoverMcpError.value = res?.error || '未获取到可用工具列表';
-    }
-  } catch {
-    discoverMcpError.value = '获取工具列表失败';
-  } finally {
-    discoveringMcps.value = false;
-  }
 }
 
 function closeCard() {

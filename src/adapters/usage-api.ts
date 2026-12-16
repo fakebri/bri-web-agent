@@ -1,6 +1,7 @@
 import { UsageData, UsagePool } from '../core/types';
 
 let cachedXsrfToken: string | null = null;
+let cachedXsrfPrefix = '';
 
 function getEndpoints(prefix: string) {
   const cleanPrefix = prefix && prefix.startsWith('/') ? prefix : '';
@@ -11,10 +12,26 @@ function getEndpoints(prefix: string) {
   };
 }
 
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 8000
+): Promise<Response> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function acquireXsrfToken(prefix: string, forceRefresh: boolean): Promise<string> {
-  if (!forceRefresh && cachedXsrfToken) return cachedXsrfToken;
+  if (!forceRefresh && cachedXsrfToken && cachedXsrfPrefix === prefix) {
+    return cachedXsrfToken;
+  }
   const endpoints = getEndpoints(prefix);
-  const res = await fetch(endpoints.xsrfToken, { credentials: 'include' });
+  const res = await fetchWithTimeout(endpoints.xsrfToken, { credentials: 'include' });
   if (!res.ok) {
     throw new Error(`XSRF HTTP ${res.status}`);
   }
@@ -28,24 +45,33 @@ async function acquireXsrfToken(prefix: string, forceRefresh: boolean): Promise<
     } catch {}
   }
   cachedXsrfToken = token;
+  cachedXsrfPrefix = prefix;
   return token;
 }
 
 export async function discoverLatestQuerySignature(): Promise<string | null> {
   try {
-    const htmlRes = await fetch('https://gemini.google.com/usage', { credentials: 'include' });
+    const htmlRes = await fetchWithTimeout('https://gemini.google.com/usage', {
+      credentials: 'include',
+    });
     if (!htmlRes.ok) return null;
     const html = await htmlRes.text();
-    const usageJsMatch = html.match(/https:\/\/www\.gstatic\.com\/[^"'\s]+?\/usage-[A-Za-z0-9_-]+\.js/);
+    const usageJsMatch = html.match(
+      /https:\/\/www\.gstatic\.com\/[^"'\s]+?\/usage-[A-Za-z0-9_-]+\.js/
+    );
     if (!usageJsMatch) return null;
     const usageJsUrl = usageJsMatch[0];
     const baseDir = usageJsUrl.slice(0, usageJsUrl.lastIndexOf('/') + 1);
-    const usageJs = await (await fetch(usageJsUrl)).text();
-    const sharedMatches = Array.from(usageJs.matchAll(/\.\/(shared-[A-Za-z0-9_-]+\.js)/g)).map(
-      (m) => m[1]
-    );
+    const usageJsRes = await fetchWithTimeout(usageJsUrl);
+    if (!usageJsRes.ok) return null;
+    const usageJs = await usageJsRes.text();
+    const sharedMatches = Array.from(usageJs.matchAll(/\.\/(shared-[A-Za-z0-9_-]+\.js)/g))
+      .map((m) => m[1])
+      .slice(0, 8);
     for (const file of sharedMatches) {
-      const txt = await (await fetch(baseDir + file)).text();
+      const chunkRes = await fetchWithTimeout(baseDir + file);
+      if (!chunkRes.ok) continue;
+      const txt = await chunkRes.text();
       const sigMatch = txt.match(/id:[`"']([^`"']+)[`"'][^}]*name:[`"']UsagePageQuery[`"']/);
       if (sigMatch && sigMatch[1]) {
         return sigMatch[1];
@@ -89,7 +115,7 @@ export function parseUsageResponse(json: any): UsageData | null {
 
 async function executeQuery(prefix: string, token: string, signature: string): Promise<Response> {
   const endpoints = getEndpoints(prefix);
-  return fetch(endpoints.executeQuery, {
+  return fetchWithTimeout(endpoints.executeQuery, {
     method: 'POST',
     credentials: 'include',
     headers: {

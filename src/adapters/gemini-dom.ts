@@ -1,6 +1,9 @@
 import { SELECTORS } from './selectors';
 import { AgentConfig, DomObservation, TpsMetrics } from '../core/types';
-import { getNormalizedMcpList } from '../core/state-machine';
+import {
+  detectSubagentWaitFromTurnTexts,
+  getNormalizedMcpList,
+} from '../core/state-machine';
 
 export function isVisible(node: Element | null): node is HTMLElement {
   if (!node || !node.isConnected) return false;
@@ -149,22 +152,71 @@ export function isGenerating(): boolean {
   return false;
 }
 
-export function getLatestModelResponseInfo(): { count: number; text: string } {
-  const root = document.querySelector(SELECTORS.chatRoot) || document.body;
-  if (!root) return { count: 0, text: '' };
-
-  const candidates = root.querySelectorAll(SELECTORS.modelResponseNodes);
-  const valid: string[] = [];
-
-  for (const node of candidates) {
-    if (node.closest(SELECTORS.userQueryAncestor)) continue;
-    const txt = ((node as HTMLElement).innerText || node.textContent || '').trim();
-    if (!txt) continue;
-    valid.push(txt);
+function collectTopLevelModelResponseNodes(root: ParentNode): HTMLElement[] {
+  // Fast path: custom element <model-response> represents one distinct assistant turn
+  const primary = root.querySelectorAll<HTMLElement>('model-response');
+  if (primary.length > 0) {
+    const top: HTMLElement[] = [];
+    for (const n of primary) {
+      if (!n.closest(SELECTORS.userQueryAncestor)) top.push(n);
+    }
+    if (top.length > 0) return top;
   }
 
-  if (valid.length === 0) return { count: 0, text: '' };
-  return { count: valid.length, text: valid[valid.length - 1] };
+  // Fallback: deduplicate nested descendants so count & text reflect complete turns
+  const raw = root.querySelectorAll<HTMLElement>(SELECTORS.modelResponseNodes);
+  const seen = new Set<Element>();
+  const top: HTMLElement[] = [];
+  for (const node of raw) {
+    if (node.closest(SELECTORS.userQueryAncestor)) continue;
+    let parent = node.parentElement;
+    let isNested = false;
+    while (parent && parent !== root) {
+      if (seen.has(parent)) {
+        isNested = true;
+        break;
+      }
+      parent = parent.parentElement;
+    }
+    if (isNested) continue;
+    seen.add(node);
+    top.push(node);
+  }
+  return top;
+}
+
+export function getLatestModelResponseInfo(): {
+  count: number;
+  text: string;
+  signalText: string;
+  prevText: string;
+} {
+  const root = document.querySelector(SELECTORS.chatRoot) || document.body;
+  if (!root) return { count: 0, text: '', signalText: '', prevText: '' };
+
+  const topNodes = collectTopLevelModelResponseNodes(root);
+  if (topNodes.length === 0) return { count: 0, text: '', signalText: '', prevText: '' };
+
+  // Bind strictly to the latest top-level turn node (O(1) single .innerText read, prevents
+  // falling back to turn N's completion keyword when turn N+1 mounts an empty skeleton node)
+  const latestNode = topNodes[topNodes.length - 1];
+  const latestText = (latestNode.innerText || latestNode.textContent || '').trim();
+  const prevNode = topNodes.length >= 2 ? topNodes[topNodes.length - 2] : null;
+  const prevText = prevNode ? (prevNode.innerText || prevNode.textContent || '').trim() : '';
+
+  // Strip rendered <pre> fenced code blocks from signalText so code samples never false-trigger control tokens
+  let signalText = latestText;
+  const preNodes = latestNode.querySelectorAll<HTMLElement>('pre');
+  if (preNodes.length > 0) {
+    for (const pre of preNodes) {
+      const preTxt = (pre.innerText || pre.textContent || '').trim();
+      if (preTxt) {
+        signalText = signalText.split(preTxt).join('\n');
+      }
+    }
+  }
+
+  return { count: topNodes.length, text: latestText, signalText, prevText };
 }
 
 // ==================== Error & Retry Detection ====================
@@ -213,8 +265,30 @@ export interface ActiveApprovalCard {
   id: string;
   toolName: string;
   summary: string;
+  rawText: string;
   allowBtn: HTMLButtonElement;
   denyBtn: HTMLButtonElement | null;
+}
+
+const GENERIC_APPROVAL_HEADING_RE =
+  /^(确认|需要确认|请求权限|工具调用|运行工具|允许运行|Confirm|Confirmation|Permission|Approval|Tool call|Run tool)$/i;
+
+function extractApprovalToolName(container: Element, fullText: string): string {
+  const titleNodes = container.querySelectorAll<HTMLElement>(
+    'h1, h2, h3, h4, [class*="tool-name"], [class*="function-name"], [class*="title"], [class*="header"]'
+  );
+  for (const node of titleNodes) {
+    const txt = (node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim();
+    if (txt && txt.length >= 2 && txt.length <= 96 && !GENERIC_APPROVAL_HEADING_RE.test(txt)) {
+      return txt;
+    }
+  }
+  const inlineCode = container.querySelector('code:not(pre code)');
+  const codeTxt = inlineCode?.textContent?.replace(/\s+/g, ' ').trim() || '';
+  if (codeTxt && codeTxt.length >= 2 && codeTxt.length <= 80 && !/[\\/\n]/.test(codeTxt)) {
+    return codeTxt;
+  }
+  return fullText.slice(0, 60).replace(/\s+/g, ' ').trim();
 }
 
 export function findActiveApprovalCard(): ActiveApprovalCard | null {
@@ -252,22 +326,19 @@ export function findActiveApprovalCard(): ActiveApprovalCard | null {
       const fullText = (container.innerText || container.textContent || '')
         .replace(/\s+/g, ' ')
         .trim();
-      if (!fullText || fullText.length > 4000) continue;
+      if (!fullText || fullText.length > 8000) continue;
 
       // Skip unrelated dialogs like settings/delete chat/sign out
       if (/删除对话|Delete chat|退出登录|Sign out|快捷键|Keyboard shortcuts/i.test(fullText)) {
         continue;
       }
 
-      // Heuristic tool name extraction (heading / code tag / first meaningful line)
-      const heading =
-        container.querySelector('h1, h2, h3, h4, [class*="title"], code, pre')?.textContent?.trim() ||
-        '';
-      const toolName = (heading || fullText.slice(0, 60)).replace(/\s+/g, ' ').trim();
-      const summary = fullText.slice(0, 360);
-      const id = `${toolName.slice(0, 40)}::${summary.slice(0, 120)}`;
+      const toolName = extractApprovalToolName(container, fullText);
+      const rawText = fullText.slice(0, 4000);
+      const summary = fullText.slice(0, 600);
+      const id = `${toolName.slice(0, 48)}::${rawText.slice(0, 160)}`;
 
-      return { id, toolName, summary, allowBtn, denyBtn };
+      return { id, toolName, summary, rawText, allowBtn, denyBtn };
     }
   }
 
@@ -290,6 +361,18 @@ export function clickApprovalDecision(decision: 'allow' | 'deny'): boolean {
 
 // ==================== Prompt Injection & @MCP Mention ====================
 
+function moveCaretToStart(editor: HTMLElement): void {
+  try {
+    const sel = window.getSelection();
+    if (!sel) return;
+    const range = document.createRange();
+    range.selectNodeContents(editor);
+    range.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  } catch {}
+}
+
 function moveCaretToEnd(editor: HTMLElement): void {
   try {
     const sel = window.getSelection();
@@ -302,9 +385,14 @@ function moveCaretToEnd(editor: HTMLElement): void {
   } catch {}
 }
 
-function insertTextIntoContentEditable(editor: HTMLElement, text: string, replaceAll: boolean): void {
+function insertTextIntoContentEditable(
+  editor: HTMLElement,
+  text: string,
+  mode: boolean | 'replace' | 'end' | 'start'
+): void {
+  const pos = mode === true ? 'replace' : mode === false ? 'end' : mode;
   editor.focus();
-  if (replaceAll) {
+  if (pos === 'replace') {
     try {
       const sel = window.getSelection();
       if (sel) {
@@ -314,6 +402,8 @@ function insertTextIntoContentEditable(editor: HTMLElement, text: string, replac
         sel.addRange(range);
       }
     } catch {}
+  } else if (pos === 'start') {
+    moveCaretToStart(editor);
   } else {
     moveCaretToEnd(editor);
   }
@@ -324,18 +414,23 @@ function insertTextIntoContentEditable(editor: HTMLElement, text: string, replac
   } catch {}
 
   if (!ok) {
-    if (replaceAll) editor.textContent = '';
-    const lines = text.split('\n');
-    lines.forEach((line, idx) => {
-      if (idx > 0 || replaceAll) {
-        const p = document.createElement('p');
-        p.textContent = line || '\u00A0';
-        editor.appendChild(p);
-      } else {
-        editor.appendChild(document.createTextNode(line));
-      }
-    });
-    moveCaretToEnd(editor);
+    if (pos === 'replace') editor.textContent = '';
+    if (pos === 'start') {
+      const textNode = document.createTextNode(text);
+      editor.insertBefore(textNode, editor.firstChild);
+    } else {
+      const lines = text.split('\n');
+      lines.forEach((line, idx) => {
+        if (idx > 0 || pos === 'replace') {
+          const p = document.createElement('p');
+          p.textContent = line || '\u00A0';
+          editor.appendChild(p);
+        } else {
+          editor.appendChild(document.createTextNode(line));
+        }
+      });
+      moveCaretToEnd(editor);
+    }
     editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
     editor.dispatchEvent(new Event('change', { bubbles: true }));
   }
@@ -553,11 +648,11 @@ async function augmentAndReplaySend(
       return;
     }
 
-    // Case 2: Prepend missing @ MCP mentions (and optional project docs hint)
-    const finalBody = docsHint ? `${rawText}\n\n${docsHint}` : rawText;
+    // Case 2: Prepend missing @ MCP mentions non-destructively (preserves existing mention chips & formatting)
     editor.focus();
 
     if (editor instanceof HTMLTextAreaElement || editor instanceof HTMLInputElement) {
+      const finalBody = docsHint ? `${rawText}\n\n${docsHint}` : rawText;
       const prefix = missingMcps.map((n) => `@${n}`).join(' ') + ' ';
       const fullText = `${prefix}${finalBody}`;
       const proto = Object.getPrototypeOf(editor);
@@ -567,11 +662,9 @@ async function augmentAndReplaySend(
       editor.dispatchEvent(new Event('input', { bubbles: true }));
       editor.dispatchEvent(new Event('change', { bubbles: true }));
     } else if (autoPickMention) {
-      for (let i = 0; i < missingMcps.length; i++) {
+      for (let i = missingMcps.length - 1; i >= 0; i--) {
         const mcpName = missingMcps[i];
-        const curTxt = getEditorText(editor);
-        const leadingSpace = i > 0 && curTxt && !/\s$/.test(curTxt) ? ' ' : '';
-        insertTextIntoContentEditable(editor, `${leadingSpace}@${mcpName}`, i === 0);
+        insertTextIntoContentEditable(editor, `@${mcpName}`, 'start');
         editor.dispatchEvent(
           new KeyboardEvent('keyup', { key: mcpName.slice(-1) || '@', bubbles: true })
         );
@@ -590,17 +683,26 @@ async function augmentAndReplaySend(
         }
 
         if (!picked) {
-          insertTextIntoContentEditable(editor, ' ', false);
+          // Insert separating space right after the typed @mention if menu didn't open
+          const sel = window.getSelection();
+          if (sel && sel.rangeCount > 0) {
+            try {
+              document.execCommand('insertText', false, ' ');
+            } catch {}
+          }
           await sleep(60);
         }
       }
 
-      const curTxt = getEditorText(editor);
-      const prefix = curTxt && !/\s$/.test(curTxt) ? ' ' : '';
-      insertTextIntoContentEditable(editor, `${prefix}${finalBody}`, false);
+      if (docsHint) {
+        insertTextIntoContentEditable(editor, `\n\n${docsHint}`, 'end');
+      }
     } else {
       const prefix = missingMcps.map((n) => `@${n}`).join(' ') + ' ';
-      insertTextIntoContentEditable(editor, `${prefix}${finalBody}`, true);
+      insertTextIntoContentEditable(editor, prefix, 'start');
+      if (docsHint) {
+        insertTextIntoContentEditable(editor, `\n\n${docsHint}`, 'end');
+      }
     }
 
     await triggerNativeSend(editor);
@@ -818,7 +920,9 @@ let cachedCtxRes: { tokens: number; turns: number; source: 'network' | 'dom' } =
 };
 let cachedCtxAt = 0;
 
+const MAX_NET_CTX_PATHS = 50;
 const networkCtxByPath = new Map<string, { tokens: number; turns: number; updatedAt: number }>();
+let lastObservedPathname = '';
 let liveTps: TpsMetrics = {
   current: 0,
   max: 0,
@@ -835,14 +939,34 @@ let domTpsLastTokens = 0;
 let domTpsLastAt = 0;
 let domTpsWasGen = false;
 
+function resetLiveTps(): void {
+  liveTps = {
+    current: 0,
+    max: 0,
+    min: 0,
+    avg: 0,
+    samples: [],
+    active: false,
+    updatedAt: 0,
+  };
+  domTpsLastTokens = 0;
+  domTpsLastAt = 0;
+  domTpsWasGen = false;
+}
+
 export function updateNetworkContext(pathname: string, tokens: number, turns: number): void {
   if (!pathname || !Number.isFinite(tokens) || tokens <= 0) return;
   const prev = networkCtxByPath.get(pathname);
+  if (prev) networkCtxByPath.delete(pathname);
   networkCtxByPath.set(pathname, {
     tokens: prev ? Math.max(prev.tokens, Math.round(tokens)) : Math.round(tokens),
     turns: Math.max(prev?.turns || 0, Math.round(turns || 0)),
     updatedAt: Date.now(),
   });
+  if (networkCtxByPath.size > MAX_NET_CTX_PATHS) {
+    const oldest = networkCtxByPath.keys().next().value;
+    if (oldest !== undefined) networkCtxByPath.delete(oldest);
+  }
   cachedCtxAt = 0;
 }
 
@@ -931,8 +1055,21 @@ function estimateConversationContext(latestCount: number, latestLen: number): {
   source: 'network' | 'dom';
 } {
   const net = networkCtxByPath.get(location.pathname);
-  const sig = `${location.pathname}:${latestCount}:${latestLen}:${net?.tokens || 0}`;
   const now = Date.now();
+
+  // Fast path: when network telemetry is active/fresh, skip full-DOM textContent traversal during streaming
+  if (net && net.tokens > 0 && now - net.updatedAt < 12_000) {
+    cachedCtxRes = {
+      tokens: net.tokens,
+      turns: Math.max(net.turns, latestCount),
+      source: 'network',
+    };
+    cachedCtxSig = `${location.pathname}:${latestCount}:${latestLen}:${net.tokens}`;
+    cachedCtxAt = now;
+    return cachedCtxRes;
+  }
+
+  const sig = `${location.pathname}:${latestCount}:${latestLen}:${net?.tokens || 0}`;
   if (sig === cachedCtxSig && now - cachedCtxAt < 2500) {
     return cachedCtxRes;
   }
@@ -956,19 +1093,9 @@ function estimateConversationContext(latestCount: number, latestLen: number): {
         seen.add(n);
         domTokens += estimateTextTokens(n.textContent || '');
       }
-      const modelNodes = root.querySelectorAll(SELECTORS.modelResponseNodes);
+      const modelNodes = collectTopLevelModelResponseNodes(root);
       for (const n of modelNodes) {
-        if (seen.has(n) || n.closest(SELECTORS.userQueryAncestor)) continue;
-        let parent = n.parentElement;
-        let nested = false;
-        while (parent && parent !== root) {
-          if (seen.has(parent)) {
-            nested = true;
-            break;
-          }
-          parent = parent.parentElement;
-        }
-        if (nested) continue;
+        if (seen.has(n)) continue;
         seen.add(n);
         domTokens += estimateTextTokens(n.textContent || '');
       }
@@ -998,59 +1125,139 @@ function estimateConversationContext(latestCount: number, latestLen: number): {
 const SUBAGENT_RUNNING_STATUS_RE =
   /^(运行中|执行中|进行中|处理中|思考中|排队中|等待中|正在运行|正在执行|Running|In progress|Working|Active|Queued|Pending|Thinking|Waiting)$/i;
 
-export function detectRunningSubagents(): number {
-  const root = document.querySelector(SELECTORS.chatRoot) || document.body;
-  if (!root) return 0;
+export function detectRunningSubagents(latestTurnText = '', prevTurnText = ''): number {
+  // 0. Direct detection of Gemini's native <remy-subagents-status-row> / .subagents-status-row.
+  //    Query `document` directly and read `textContent` without requiring non-zero bounding rect,
+  //    so background tabs or `content-visibility: auto` offscreen turns never miss active subagents.
+  let statusRowCount = 0;
+  const statusRows = document.querySelectorAll<HTMLElement>(
+    'remy-subagents-status-row, .subagents-status-row'
+  );
+  for (const row of statusRows) {
+    if (!row.isConnected || row.hidden || row.getAttribute('aria-hidden') === 'true') continue;
+    const style = getComputedStyle(row);
+    if (style.display === 'none' || style.visibility === 'hidden') continue;
 
-  const cardSelector = SELECTORS.subagentCards.join(', ');
-  const spinnerSelector = SELECTORS.subagentSpinners.join(', ');
-  const candidates = Array.from(root.querySelectorAll<HTMLElement>(cardSelector));
-  if (candidates.length === 0) return 0;
-
-  const counted: HTMLElement[] = [];
-
-  for (const card of candidates) {
-    if (!isVisible(card)) continue;
-    // Skip nested sub-elements if an outer card was already counted
-    if (counted.some((outer) => outer.contains(card))) continue;
-
-    // 1. Visible spinner / progress indicator inside the task/subagent card
-    let active = false;
-    const spinners = card.querySelectorAll(spinnerSelector);
-    for (const sp of spinners) {
-      if (isVisible(sp)) {
-        active = true;
-        break;
-      }
+    const txt = (row.textContent || '').replace(/\s+/g, ' ').trim();
+    const parsed = detectSubagentWaitFromTurnTexts(txt);
+    if (parsed > 0) {
+      statusRowCount = Math.max(statusRowCount, parsed);
+    } else if (row.querySelector('thinking-dots-animation')) {
+      statusRowCount = Math.max(statusRowCount, 1);
     }
+  }
+  if (statusRowCount > 0) {
+    return statusRowCount;
+  }
 
-    // 2. Explicit short status chip/label inside the card (avoid matching long body text)
-    if (!active) {
-      const statusNodes = card.querySelectorAll<HTMLElement>(
-        '[class*="status"], [class*="badge"], [class*="state"], [class*="chip"], [class*="subtitle"], [class*="meta"], span, mat-chip'
-      );
-      for (const node of statusNodes) {
-        if (!isVisible(node) || node.children.length > 2) continue;
-        const txt = (node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim();
-        if (txt && txt.length <= 28 && SUBAGENT_RUNNING_STATUS_RE.test(txt)) {
+  const root = document.querySelector(SELECTORS.chatRoot) || document.body;
+  let cardCount = 0;
+
+  if (root) {
+    const cardSelector = SELECTORS.subagentCards.join(', ');
+    const spinnerSelector = SELECTORS.subagentSpinners.join(', ');
+    const candidates = Array.from(root.querySelectorAll<HTMLElement>(cardSelector));
+    const counted: HTMLElement[] = [];
+
+    for (const card of candidates) {
+      if (!isVisible(card)) continue;
+      // Skip nested sub-elements if an outer card was already counted
+      if (counted.some((outer) => outer.contains(card))) continue;
+
+      // 1. Visible spinner / progress indicator inside the task/subagent card
+      let active = false;
+      const spinners = card.querySelectorAll(spinnerSelector);
+      for (const sp of spinners) {
+        if (isVisible(sp)) {
           active = true;
           break;
         }
       }
-    }
 
-    if (active) {
-      counted.push(card);
+      // 2. Explicit short status chip/label inside the card (avoid matching long body text)
+      if (!active) {
+        const statusNodes = card.querySelectorAll<HTMLElement>(
+          '[class*="status"], [class*="badge"], [class*="state"], [class*="chip"], [class*="subtitle"], [class*="meta"], span, mat-chip'
+        );
+        for (const node of statusNodes) {
+          if (!isVisible(node) || node.children.length > 2) continue;
+          const txt = (node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim();
+          if (
+            txt &&
+            txt.length <= 60 &&
+            (SUBAGENT_RUNNING_STATUS_RE.test(txt) || detectSubagentWaitFromTurnTexts(txt) > 0)
+          ) {
+            active = true;
+            break;
+          }
+        }
+      }
+
+      if (active) {
+        counted.push(card);
+      }
+    }
+    cardCount = counted.length;
+  }
+
+  // 3. Native Gemini inline subagent status banner (e.g. "7个子智能体正在运行", "1个子智能体正在运行（共3个）",
+  //    or "Task processing was paused while waiting for subagents.")
+  const textCount = detectSubagentWaitFromTurnTexts(latestTurnText, prevTurnText);
+
+  // 4. Tag-agnostic scan on the latest conversation-container(s) excluding <user-query>,
+  //    in case Gemini renders the subagent status bar outside <model-response> (e.g. sibling footer/status component).
+  let containerCount = 0;
+  if (root) {
+    const extractAssistantContainerText = (el: HTMLElement | null): string => {
+      if (!el) return '';
+      let txt = (el.innerText || el.textContent || '').trim();
+      if (!txt) return '';
+      const uqs = el.querySelectorAll<HTMLElement>(SELECTORS.userQueryAncestor);
+      for (const uq of uqs) {
+        const uqTxt = (uq.innerText || uq.textContent || '').trim();
+        if (uqTxt) {
+          txt = txt.split(uqTxt).join('\n');
+        }
+      }
+      return txt.trim();
+    };
+
+    const containers = root.querySelectorAll<HTMLElement>(
+      'conversation-container, .conversation-container'
+    );
+    if (containers.length > 0) {
+      const latestContainerText = extractAssistantContainerText(containers[containers.length - 1]);
+      const prevContainerText =
+        containers.length >= 2
+          ? extractAssistantContainerText(containers[containers.length - 2])
+          : '';
+      containerCount = detectSubagentWaitFromTurnTexts(latestContainerText, prevContainerText);
+    } else {
+      // Fallback: inspect parent of latest <model-response> if conversation-container is absent
+      const topNodes = collectTopLevelModelResponseNodes(root);
+      const latestParent =
+        topNodes.length > 0 ? topNodes[topNodes.length - 1].parentElement : null;
+      if (latestParent && latestParent !== root) {
+        containerCount = detectSubagentWaitFromTurnTexts(
+          extractAssistantContainerText(latestParent),
+          prevTurnText
+        );
+      }
     }
   }
 
-  return counted.length;
+  return Math.max(cardCount, textCount, containerCount);
 }
 
 export function collectDomObservation(): DomObservation {
+  if (lastObservedPathname && lastObservedPathname !== location.pathname) {
+    resetLiveTps();
+  }
+  lastObservedPathname = location.pathname;
+
   const latest = getLatestModelResponseInfo();
   const generating = isGenerating();
-  const runningSubagentsCount = detectRunningSubagents();
+  const runningSubagentsCount = detectRunningSubagents(latest.text, latest.prevText);
   sampleDomTpsFallback(generating, latest.text);
   const err = detectErrorBanner();
   const approval = findActiveApprovalCard();
@@ -1065,6 +1272,7 @@ export function collectDomObservation(): DomObservation {
     runningSubagentsCount,
     latestResponseCount: latest.count,
     latestResponseText: latest.text,
+    latestSignalText: latest.signalText,
     contextTokens: ctx.tokens,
     contextTurns: ctx.turns,
     contextSource: ctx.source,
@@ -1076,6 +1284,7 @@ export function collectDomObservation(): DomObservation {
           id: approval.id,
           toolName: approval.toolName,
           summary: approval.summary,
+          rawText: approval.rawText,
         }
       : null,
   };

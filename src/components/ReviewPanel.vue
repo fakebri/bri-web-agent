@@ -50,6 +50,12 @@ function submitPlanDecision(decision: 'approve' | 'revise') {
   planFeedback.value = '';
   emit('planDecision', decision, fb);
 }
+
+function submitReviewReject() {
+  const fb = rejectFeedback.value.trim();
+  rejectFeedback.value = '';
+  emit('reviewDecision', 'reject', fb);
+}
 </script>
 
 <template>
@@ -151,7 +157,7 @@ function submitPlanDecision(decision: 'approve' | 'revise') {
       <button
         class="btn btn-warn"
         style="flex: 1"
-        @click="emit('reviewDecision', 'reject', rejectFeedback)"
+        @click="submitReviewReject"
       >
         打回继续跑
       </button>

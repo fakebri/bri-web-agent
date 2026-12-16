@@ -54,6 +54,12 @@ function toggleMcp(name: string) {
   setField('mcpMention', next.join(', '));
 }
 
+function submitDeny() {
+  const reason = denyReason.value.trim();
+  denyReason.value = '';
+  emit('approvalDecision', 'deny', reason || undefined);
+}
+
 function addCustomMcp() {
   const clean = customMcpInput.value.trim().replace(/^@+/, '').trim();
   if (!clean) return;
@@ -141,7 +147,7 @@ function addCustomMcp() {
         type="button"
         class="btn btn-danger"
         style="flex: 1"
-        @click="emit('approvalDecision', 'deny', denyReason)"
+        @click="submitDeny"
       >
         拒绝
       </button>

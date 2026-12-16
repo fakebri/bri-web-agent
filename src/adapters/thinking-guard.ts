@@ -23,6 +23,7 @@ export function installThinkingLevelGuard(
 
   loadThinkingPref().then((pref) => {
     cachedPref = pref;
+    syncActiveWatchers();
     if (pref) scheduleCheck(300, 'storage-init');
   });
 
@@ -31,7 +32,10 @@ export function installThinkingLevelGuard(
       cachedPref = (changes.gwa_thinking_pref_v1.newValue as ThinkingPref) || null;
       verifiedSignature = null;
       attemptHistory.clear();
-      scheduleCheck(120, 'storage-sync');
+      syncActiveWatchers();
+      if (cachedPref) {
+        scheduleCheck(120, 'storage-sync');
+      }
     }
   });
 
@@ -199,6 +203,7 @@ export function installThinkingLevelGuard(
       cachedPref = pref;
       verifiedSignature = null;
       attemptHistory.clear();
+      syncActiveWatchers();
       saveThinkingPref(pref);
       onPrefChanged?.(pref);
     }
@@ -357,50 +362,77 @@ export function installThinkingLevelGuard(
     }, delayMs);
   }
 
-  const root = document.body || document.documentElement;
-  if (root) {
-    const observer = new MutationObserver((mutations) => {
-      if (isRestoring || !cachedPref) return;
-      const modeBtn = getModeButton();
-      if (!modeBtn) return;
+  let observer: MutationObserver | null = null;
+  let periodicTimer: number | null = null;
+  let observing = false;
 
-      for (const m of mutations) {
-        const target = m.target;
-        if (!target) continue;
-        if (
-          target === modeBtn ||
-          modeBtn.contains(target) ||
-          (target.nodeType === 1 &&
-            (target as Element).querySelector?.(SELECTORS.modeMenuButton))
-        ) {
-          scheduleCheck(100, 'button-mutation');
-          return;
+  function ensureObserver(): MutationObserver {
+    if (!observer) {
+      observer = new MutationObserver((mutations) => {
+        if (isRestoring || !cachedPref) return;
+        const modeBtn = getModeButton();
+        if (!modeBtn) return;
+
+        for (const m of mutations) {
+          const target = m.target;
+          if (!target) continue;
+          if (
+            target === modeBtn ||
+            modeBtn.contains(target) ||
+            (target.nodeType === 1 &&
+              (target as Element).querySelector?.(SELECTORS.modeMenuButton))
+          ) {
+            scheduleCheck(100, 'button-mutation');
+            return;
+          }
+          if (m.type === 'attributes' && m.attributeName === 'aria-pressed') {
+            scheduleCheck(160, 'host-mode-switch');
+            return;
+          }
         }
-        if (m.type === 'attributes' && m.attributeName === 'aria-pressed') {
-          scheduleCheck(160, 'host-mode-switch');
-          return;
-        }
+      });
+    }
+    return observer;
+  }
+
+  function syncActiveWatchers(): void {
+    const root = document.body || document.documentElement;
+    if (cachedPref && root) {
+      if (!observing) {
+        ensureObserver().observe(root, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['aria-label', 'jslog', 'aria-pressed'],
+        });
+        observing = true;
       }
-    });
-
-    observer.observe(root, {
-      childList: true,
-      subtree: true,
-      characterData: true,
-      attributes: true,
-      attributeFilter: ['aria-label', 'jslog', 'aria-pressed'],
-    });
+      if (periodicTimer === null) {
+        periodicTimer = window.setInterval(() => {
+          if (!document.hidden && !isRestoring && cachedPref) {
+            checkAndRestore('periodic-check');
+          }
+        }, 2000);
+      }
+    } else {
+      if (observing && observer) {
+        observer.disconnect();
+        observing = false;
+      }
+      if (periodicTimer !== null) {
+        window.clearInterval(periodicTimer);
+        periodicTimer = null;
+      }
+      if (checkTimer !== null) {
+        window.clearTimeout(checkTimer);
+        checkTimer = null;
+      }
+    }
   }
 
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) scheduleCheck(150, 'tab-visible');
+    if (!document.hidden && cachedPref) scheduleCheck(150, 'tab-visible');
   });
-
-  window.setInterval(() => {
-    if (!document.hidden && !isRestoring) {
-      checkAndRestore('periodic-check');
-    }
-  }, 2000);
 
   return {
     notifyHeaderLevel(level: number) {

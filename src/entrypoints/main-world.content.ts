@@ -357,7 +357,17 @@ export default defineContentScript({
       return frames;
     }
 
+    const MAX_CONTEXT_PATHS = 50;
     const convContextMap = new Map<string, { tokens: number; turns: number }>();
+
+    function setConvContext(path: string, val: { tokens: number; turns: number }) {
+      if (convContextMap.has(path)) convContextMap.delete(path);
+      convContextMap.set(path, val);
+      if (convContextMap.size > MAX_CONTEXT_PATHS) {
+        const oldest = convContextMap.keys().next().value;
+        if (oldest !== undefined) convContextMap.delete(oldest);
+      }
+    }
     const tpsState = {
       current: 0,
       max: 0,
@@ -573,13 +583,13 @@ export default defineContentScript({
         const finalTokens = this.baseTokens + this.promptTokens + total;
         const finalTurns = this.baseTurns + (total > 0 ? 1 : 0);
         if (total > 0) {
-          convContextMap.set(this.pathname, { tokens: finalTokens, turns: finalTurns });
+          setConvContext(this.pathname, { tokens: finalTokens, turns: finalTurns });
           emitContext(this.pathname, finalTokens, finalTurns);
         }
       }
     }
 
-    function processHistoryResponse(rawText: string) {
+    function processHistoryResponse(rawText: string, requestPathname?: string) {
       if (!rawText || rawText.length < 1200) return;
       try {
         const frames = parseLengthPrefixedFrames(rawText);
@@ -601,11 +611,11 @@ export default defineContentScript({
           if (turnIds.size > 500) break;
         }
 
-        const path = location.pathname;
+        const path = requestPathname || location.pathname;
         const prev = convContextMap.get(path);
         const nextTokens = prev ? Math.max(prev.tokens, tokens) : tokens;
         const nextTurns = Math.max(prev?.turns || 0, turnIds.size);
-        convContextMap.set(path, { tokens: nextTokens, turns: nextTurns });
+        setConvContext(path, { tokens: nextTokens, turns: nextTurns });
         emitContext(path, nextTokens, nextTurns);
       } catch {}
     }
@@ -617,6 +627,7 @@ export default defineContentScript({
         inspectFetchHeaders(input, init);
         const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url || '';
         const body = init?.body;
+        const reqPathname = location.pathname;
         const res = await origFetch.apply(this, arguments as any);
 
         // Passive telemetry capture (never blocks or alters the returned Response)
@@ -624,7 +635,7 @@ export default defineContentScript({
           if (res.ok && isStreamEndpoint(url) && res.body) {
             const clone = res.clone();
             const promptTok = estimateRequestBodyTokens(body);
-            const tracker = new StreamTelemetryTracker(location.pathname, promptTok);
+            const tracker = new StreamTelemetryTracker(reqPathname, promptTok);
             void (async () => {
               const reader = clone.body?.getReader();
               if (!reader) {
@@ -654,7 +665,7 @@ export default defineContentScript({
             const clone = res.clone();
             void clone
               .text()
-              .then((t) => processHistoryResponse(t))
+              .then((t) => processHistoryResponse(t, reqPathname))
               .catch(() => {});
           }
         } catch {}
@@ -725,10 +736,11 @@ export default defineContentScript({
         // Passive XHR telemetry for StreamGenerate & conversation history
         if (state && !state.isTarget) {
           const xhr = this;
+          const reqPathname = location.pathname;
           try {
             if (isStreamEndpoint(state.url)) {
               const promptTok = estimateRequestBodyTokens(body);
-              const tracker = new StreamTelemetryTracker(location.pathname, promptTok);
+              const tracker = new StreamTelemetryTracker(reqPathname, promptTok);
               origAddEventListener.call(xhr, 'progress', () => {
                 try {
                   if (xhr.responseType === '' || xhr.responseType === 'text') {
@@ -754,7 +766,7 @@ export default defineContentScript({
                 try {
                   if (xhr.status >= 200 && xhr.status < 300 && (xhr.responseType === '' || xhr.responseType === 'text')) {
                     const txt = origResponseTextDesc?.get ? origResponseTextDesc.get.call(xhr) : '';
-                    if (txt) processHistoryResponse(txt);
+                    if (txt) processHistoryResponse(txt, reqPathname);
                   }
                 } catch {}
               });
@@ -903,7 +915,7 @@ export default defineContentScript({
     }
 
     window.addEventListener('message', (event) => {
-      if (event.source !== window) return;
+      if (event.source !== window || event.origin !== location.origin) return;
       const data = event.data;
       if (!data || data.source !== 'GWA_ISOLATED_BRIDGE' || data.kind !== 'FETCH_USAGE') return;
       const requestId = String(data.requestId || '');

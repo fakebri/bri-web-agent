@@ -72,6 +72,7 @@ export const DEFAULT_SUBAGENT_TEMPLATES: SubagentTemplate[] = [
 ];
 
 export interface AgentConfig {
+  configSchemaVersion?: number;
   taskModeOnly: boolean;
   maxRounds: number; // 0 = unlimited
   stopKeywords: string;
@@ -184,6 +185,7 @@ export interface TabSessionState {
   recentResponses: string[];
   verificationTriggered: boolean;
   planApproved: boolean;
+  pendingStallRecovery?: boolean;
   steeringQueue: string; // One-shot mid-flight steering prompt for next round
   pendingApproval: PendingApproval | null;
   sessionAllowList: string[]; // Tool names allowed for this session
@@ -235,6 +237,7 @@ export interface DomObservation {
   runningSubagentsCount: number;
   latestResponseCount: number;
   latestResponseText: string;
+  latestSignalText?: string;
   contextTokens: number;
   contextTurns: number;
   contextSource: 'network' | 'dom';
@@ -245,6 +248,7 @@ export interface DomObservation {
     id: string;
     toolName: string;
     summary: string;
+    rawText?: string;
   } | null;
 }
 
@@ -313,6 +317,7 @@ export type PanelToBgMessage =
   | { type: 'PANEL_SET_THINKING'; pref: ThinkingPref | null };
 
 export const DEFAULT_CONFIG: AgentConfig = {
+  configSchemaVersion: 2,
   taskModeOnly: true,
   maxRounds: 8,
   stopKeywords: '[GOAL_DONE]',
@@ -362,21 +367,32 @@ export const DEFAULT_CONFIG: AgentConfig = {
     'typecheck',
   ].join(', '),
   approvalBlacklist: [
-    'rm\\s+-rf',
-    'rm\\s+-r',
+    'rm\\s+-[a-z]*r[a-z]*f',
+    'rm\\s+-r\\b',
     'del\\s+/[sqf]',
     'rmdir\\s+/s',
-    'git\\s+push\\s+.*--force',
+    'remove-item\\b.*-(recurse|force)',
+    '\\b(ri|rd|erase)\\s+.*-(recurse|force)',
+    'clear-content\\b',
+    'stop-computer\\b',
+    'restart-computer\\b',
+    'invoke-expression\\b',
+    '\\biex\\s+',
+    'reg\\s+delete\\b',
+    'diskpart\\b',
+    'git\\s+push\\s+.*(--force|-f\\b)',
     'git\\s+reset\\s+--hard',
+    'git\\s+clean\\s+-[a-z]*f',
+    'git\\s+(checkout|restore)\\s+(--\\s*)?\\.',
     'drop\\s+table',
     'drop\\s+database',
     'truncate\\s+table',
     'format\\s+[a-z]:',
-    'shutdown',
-    'reboot',
+    '\\bshutdown\\b',
+    '\\breboot\\b',
     'sudo\\s+',
     'chmod\\s+777',
-    'mkfs',
+    '\\bmkfs\\b',
   ].join('\n'),
 
   autoLoadProjectDocs: true,

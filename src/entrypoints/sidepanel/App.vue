@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
 import QuotaBar from '../../components/QuotaBar.vue';
 import ApprovalPanel from '../../components/ApprovalPanel.vue';
 import ReviewPanel from '../../components/ReviewPanel.vue';
@@ -8,139 +7,29 @@ import ConfigForm from '../../components/ConfigForm.vue';
 import LogViewer from '../../components/LogViewer.vue';
 import TodoChecklist from '../../components/TodoChecklist.vue';
 import {
-  DEFAULT_CONFIG,
-  type AgentConfig,
-  type FullSnapshot,
-  type PanelToBgMessage,
-  type TabSessionState,
-} from '../../core/types';
+  THINKING_OPTIONS,
+  formatTokens,
+  usePanelController,
+} from '../../composables/usePanelController';
 
-const snapshot = ref<FullSnapshot>({
-  activeTabId: null,
-  config: { ...DEFAULT_CONFIG },
-  usage: { loading: false, error: null, data: null, intervalMs: 180_000 },
-  thinking: null,
-  availableMcps: [],
-  sessions: {},
+const {
+  snapshot,
+  manualTabId,
+  discoveringMcps,
+  discoverMcpError,
+  selectedTabId,
+  currentSession,
+  isActiveSession,
+  maxRoundsText,
+  statusSummary,
+  sendBg,
+  onUpdateConfig,
+  onSetThinking,
+  onDiscoverMcps,
+} = usePanelController({
+  autoReconnect: true,
+  emptySessionHint: '请先打开任意 https://gemini.google.com/ 页面',
 });
-
-const manualTabId = ref<number | null>(null);
-const discoveringMcps = ref(false);
-const discoverMcpError = ref<string | null>(null);
-let port: chrome.runtime.Port | null = null;
-
-function sendBg(msg: PanelToBgMessage) {
-  return chrome.runtime.sendMessage(msg).catch(() => {});
-}
-
-onMounted(() => {
-  port = chrome.runtime.connect({ name: 'gwa-sidepanel' });
-  port.onMessage.addListener((msg) => {
-    if (msg && msg.type === 'SNAPSHOT' && msg.snapshot) {
-      snapshot.value = msg.snapshot;
-    }
-  });
-  sendBg({ type: 'PANEL_GET_SNAPSHOT' }).then((res: any) => {
-    if (res && res.config) snapshot.value = res;
-  });
-});
-
-onUnmounted(() => {
-  try {
-    port?.disconnect();
-  } catch {}
-});
-
-const selectedTabId = computed<number | null>(() => {
-  const sessions = snapshot.value.sessions;
-  if (manualTabId.value !== null && sessions[manualTabId.value]) {
-    return manualTabId.value;
-  }
-  if (snapshot.value.activeTabId !== null && sessions[snapshot.value.activeTabId]) {
-    return snapshot.value.activeTabId;
-  }
-  const ids = Object.keys(sessions).map(Number);
-  return ids.length > 0 ? ids[0] : null;
-});
-
-const currentSession = computed<TabSessionState | null>(() => {
-  if (selectedTabId.value === null) return null;
-  return snapshot.value.sessions[selectedTabId.value] || null;
-});
-
-const isActiveSession = computed(() => {
-  const st = currentSession.value?.status;
-  return (
-    st === 'waiting_gen' ||
-    st === 'cooldown' ||
-    st === 'waiting_approval' ||
-    st === 'waiting_quota'
-  );
-});
-
-const maxRoundsText = computed(() =>
-  snapshot.value.config.maxRounds > 0 ? String(snapshot.value.config.maxRounds) : '∞'
-);
-
-const statusSummary = computed(() => {
-  const s = currentSession.value;
-  if (!s) return '请先打开任意 https://gemini.google.com/ 页面';
-  if (s.status === 'waiting_gen') {
-    if (snapshot.value.config.waitForSubagents !== false && s.runningSubagentsCount > 0) {
-      return `检测到 ${s.runningSubagentsCount} 个子 Agent 仍在后台运行，等待全部完成后再继续…`;
-    }
-    return `正在等待第 ${s.currentRound}/${maxRoundsText.value} 轮生成完成…`;
-  }
-  if (s.status === 'cooldown') {
-    return `第 ${s.currentRound}/${maxRoundsText.value} 轮完成，${s.cooldownLeft} 秒后进入下一轮`;
-  }
-  if (s.status === 'waiting_quota' && s.quotaWakeAt) {
-    const t = new Date(s.quotaWakeAt).toLocaleTimeString('zh-CN', {
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-    return `额度休眠中：预计 ${t} 重置后自动唤醒续跑`;
-  }
-  return s.stopReason || `当前：${s.isTaskMode ? '任务模式' : '对话模式'} · 待机中`;
-});
-
-function onUpdateConfig(patch: Partial<AgentConfig>) {
-  snapshot.value.config = { ...snapshot.value.config, ...patch };
-  sendBg({ type: 'PANEL_UPDATE_CONFIG', patch });
-}
-
-const THINKING_OPTIONS = [
-  { level: 1, label: '低' },
-  { level: 4, label: '中' },
-  { level: 2, label: '高' },
-];
-
-function onSetThinking(level: number | null) {
-  const opt = THINKING_OPTIONS.find((o) => o.level === level);
-  const pref = opt ? { level: opt.level, label: opt.label, updatedAt: Date.now() } : null;
-  snapshot.value.thinking = pref;
-  sendBg({ type: 'PANEL_SET_THINKING', pref });
-}
-
-async function onDiscoverMcps() {
-  discoveringMcps.value = true;
-  discoverMcpError.value = null;
-  try {
-    const res: any = await sendBg({
-      type: 'PANEL_DISCOVER_MCPS',
-      tabId: selectedTabId.value ?? undefined,
-    });
-    if (res?.ok && Array.isArray(res.tools)) {
-      snapshot.value.availableMcps = res.tools;
-    } else {
-      discoverMcpError.value = res?.error || '未获取到可用工具列表';
-    }
-  } catch {
-    discoverMcpError.value = '获取工具列表失败';
-  } finally {
-    discoveringMcps.value = false;
-  }
-}
 </script>
 
 <template>
@@ -221,7 +110,7 @@ async function onDiscoverMcps() {
           class="ios-switch"
           :aria-checked="snapshot.config.longChatPerfOpt"
           aria-label="长对话防卡顿"
-          @click="onUpdateConfig({ longChatPerfOpt: !snapshot.config.longChatPerfOpt })"
+          @click="onUpdateConfig({ longChatPerfOpt: !snapshot.config.longChatPerfOpt }, true)"
         >
           <span class="ios-switch-thumb" />
         </button>
@@ -264,12 +153,7 @@ async function onDiscoverMcps() {
         <span>当前会话控制</span>
         <div style="display: flex; align-items: center; gap: 5px">
           <span v-if="currentSession && currentSession.contextTokens > 0" class="badge badge-muted">
-            ~{{
-              currentSession.contextTokens >= 1000
-                ? `${(currentSession.contextTokens / 1000).toFixed(1)}k`
-                : currentSession.contextTokens
-            }}
-            tok
+            ~{{ formatTokens(currentSession.contextTokens) }} tok
           </span>
           <span v-if="currentSession" class="badge badge-accent">
             轮次 {{ currentSession.currentRound }} / {{ maxRoundsText }}

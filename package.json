@@ -6,11 +6,19 @@
   "type": "module",
   "scripts": {
     "dev": "wxt",
+    "dev:edge": "wxt -b edge",
     "dev:firefox": "wxt -b firefox",
-    "build": "wxt build",
+    "build": "wxt build && wxt build -b edge",
+    "build:chrome": "wxt build",
+    "build:edge": "wxt build -b edge",
+    "build:firefox": "wxt build -b firefox",
+    "build:all": "wxt build && wxt build -b edge && wxt build -b firefox",
     "zip": "wxt zip",
+    "zip:edge": "wxt zip -b edge",
+    "zip:firefox": "wxt zip -b firefox",
     "postinstall": "wxt prepare",
-    "typecheck": "vue-tsc --noEmit"
+    "typecheck": "vue-tsc --noEmit",
+    "test": "node --import ./tests/ts-loader.mjs --test tests/core.test.ts"
   },
   "dependencies": {
     "vue": "^3.5.13"

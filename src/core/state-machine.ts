@@ -1,12 +1,12 @@
 import {
-  AgentConfig,
   DEFAULT_SUBAGENT_TEMPLATES,
-  LogEntry,
-  SubagentTemplate,
-  TabSessionState,
-  TodoItem,
-  TodoProgress,
-  UsageData,
+  type AgentConfig,
+  type LogEntry,
+  type SubagentTemplate,
+  type TabSessionState,
+  type TodoItem,
+  type TodoProgress,
+  type UsageData,
 } from './types';
 
 interface ParsedTodoLine {
@@ -144,6 +144,7 @@ export function createInitialSession(tabId: number, url = '', title = ''): TabSe
     recentResponses: [],
     verificationTriggered: false,
     planApproved: false,
+    pendingStallRecovery: false,
     steeringQueue: '',
     pendingApproval: null,
     sessionAllowList: [],
@@ -218,14 +219,84 @@ export function checkKeywordMatch(text: string, rawKeywords: string, config: Age
     .split(/[\n,，]+/)
     .map((s) => s.trim())
     .filter(Boolean);
-  const haystack = config.ignoreCase ? cleanedText.toLowerCase() : cleanedText;
+
   for (const kw of parts) {
+    if (!kw) continue;
+    const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const isBracketToken = /^\[[^\]\r\n]+\]$/.test(kw);
+
+    if (isBracketToken) {
+      // Protocol tokens like [PLAN_READY] / [GOAL_DONE] / [VERIFIED_DONE] must occupy their own standalone line
+      // so mentioning them mid-sentence (e.g. "待全部完成后汇总完整方案并输出 [PLAN_READY] ：") never false-triggers.
+      const standaloneLineRe = new RegExp(
+        `^\\s*(?:\\*\\*|__)?${escaped}(?:\\*\\*|__)?\\s*$`,
+        config.ignoreCase ? 'im' : 'm'
+      );
+      if (standaloneLineRe.test(cleanedText)) {
+        return kw;
+      }
+      continue;
+    }
+
+    // Ignore occurrences wrapped immediately inside quotes (e.g. "[GOAL_DONE]", '...', 「...」, 『...』, “...”)
+    const quotedRe = new RegExp(`["'“‘「『]\\s*${escaped}\\s*["'”’」』]`, config.ignoreCase ? 'gi' : 'g');
+    const unquotedText = cleanedText.replace(quotedRe, ' ');
+    const haystack = config.ignoreCase ? unquotedText.toLowerCase() : unquotedText;
     const needle = config.ignoreCase ? kw.toLowerCase() : kw;
-    if (needle && haystack.includes(needle)) {
+    if (haystack.includes(needle)) {
       return kw;
     }
   }
   return null;
+}
+
+const SUBAGENT_RUNNING_COUNT_ZH_RE = /(\d+)\s*个子智能体正在(?:运行|执行|处理|工作)/;
+const SUBAGENT_RUNNING_COUNT_EN_RE =
+  /(\d+)\s+sub-?agents?\s+(?:is\s+|are\s+)?(?:running|working|active|executing)/i;
+const SUBAGENT_RUNNING_GENERIC_RE =
+  /(?:子智能体正在(?:运行|执行|处理|工作)|sub-?agents?\s+(?:is\s+|are\s+)?(?:running|working|executing))/i;
+const SUBAGENT_PAUSED_WAIT_RE =
+  /(task processing was paused while waiting for sub-?agents|paused while waiting for sub-?agents|waiting for sub-?agents|正在等待子智能体|等待子智能体|子智能体正在运行)/i;
+
+export function detectSubagentWaitFromTurnTexts(
+  latestTurnText: string,
+  prevTurnText = ''
+): number {
+  const clean = (txt: string) => (txt || '').replace(/[\u200B-\u200D\uFEFF]/g, '');
+
+  const parseRunningCount = (txt: string): number => {
+    const c = clean(txt);
+    if (!c) return 0;
+    const zh = c.match(SUBAGENT_RUNNING_COUNT_ZH_RE);
+    if (zh) return Math.max(0, Number.parseInt(zh[1], 10) || 0);
+    const en = c.match(SUBAGENT_RUNNING_COUNT_EN_RE);
+    if (en) return Math.max(0, Number.parseInt(en[1], 10) || 0);
+    // Check last 4 non-empty lines for digitless running indicator (avoid matching prose earlier in the turn)
+    const tailLines = c
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .slice(-4)
+      .join('\n');
+    if (SUBAGENT_RUNNING_GENERIC_RE.test(tailLines)) {
+      return 1;
+    }
+    return 0;
+  };
+
+  const latestCount = parseRunningCount(latestTurnText);
+  if (latestCount > 0) return latestCount;
+
+  const trimmedLatest = clean(latestTurnText).trim();
+  if (!trimmedLatest) {
+    return parseRunningCount(prevTurnText);
+  }
+  if (trimmedLatest.length <= 260 && SUBAGENT_PAUSED_WAIT_RE.test(trimmedLatest)) {
+    const prevCount = parseRunningCount(prevTurnText);
+    return Math.max(1, prevCount);
+  }
+
+  return 0;
 }
 
 export function getNormalizedMcpList(raw: string): string[] {
@@ -280,12 +351,17 @@ export function buildOrchestratorDirective(
 
   const mode = config.orchestratorMode || 'free';
   const allTemplates = getActiveTemplates(config);
+  const mcpList = getNormalizedMcpList(config.mcpMention);
+  const mcpGatewayNote =
+    mcpList.length > 0
+      ? `\n【@MCP 主从网关规范】Gemini Web 子 Agent 会话默认不继承主会话挂载的第三方 @MCP 工具（${mcpList.map((n) => `@${n}`).join('、')}）。涉及本地文件读写与终端命令请由主 Agent 统一作为 I/O 网关批量执行，并将源码上下文/Diff/测试输出内联提供给子 Agent 并行执行独立审计、代码生成或挑刺验收。`
+      : '';
 
   if (mode === 'free') {
     if (phase === 'start') {
-      return '【主从并行 · 自主模式】请作为主编排 Agent 运行：将互不冲突的调研、修改或测试拆分为多个子任务，自行设计合适的子 Agent 角色与指令并行派发执行。注意：多个可写子 Agent 必须按文件/目录严格划分写边界，禁止同时修改同一文件；用 `- [ ] [角色名] 子任务` 清单持续汇报进度，最后统一汇总收口。';
+      return `【主从并行 · 自主模式】请作为主编排 Agent 运行：将互不冲突的调研、修改或测试拆分为多个子任务，自行设计合适的子 Agent 角色与指令并行派发执行。注意：多个可写子 Agent 必须按文件/目录严格划分写边界，禁止同时修改同一文件；用 \`- [ ] [角色名] 子任务\` 清单持续汇报进度，最后统一汇总收口。${mcpGatewayNote}`;
     }
-    return '【主从并行 · 自主模式】可独立处理的调研/修改/测试子任务请继续并行派发子 Agent 执行（确保文件写边界不冲突），并持续更新 `- [ ] [角色名] 子任务` 进度清单。';
+    return `【主从并行 · 自主模式】可独立处理的调研/修改/测试子任务请继续并行派发子 Agent 执行（确保文件写边界不冲突），并持续更新 \`- [ ] [角色名] 子任务\` 进度清单。${mcpGatewayNote}`;
   }
 
   if (mode === 'template_pool') {
@@ -295,9 +371,9 @@ export function buildOrchestratorDirective(
       return [
         '【主从并行 · 模板按需模式】请作为主编排 Agent 运行，按任务需要从以下内置子 Agent 模板池中挑选合适角色并行派发。派发时须将对应模板的权限边界与执行规范完整写入子 Agent 指令，多个可写子 Agent 严禁同时修改同一文件，并用 `- [ ] [角色名] 子任务` 清单汇报进度：',
         catalog,
-      ].join('\n');
+      ].join('\n') + mcpGatewayNote;
     }
-    return `【主从并行 · 模板按需】请继续按需从模板池（${names}）中挑选合适子 Agent 并行执行，遵守各自权限边界与规范，并更新 \`- [ ] [角色名] 子任务\` 进度清单。`;
+    return `【主从并行 · 模板按需】请继续按需从模板池（${names}）中挑选合适子 Agent 并行执行，遵守各自权限边界与规范，并更新 \`- [ ] [角色名] 子任务\` 进度清单。${mcpGatewayNote}`;
   }
 
   // mode === 'pinned'
@@ -311,30 +387,40 @@ export function buildOrchestratorDirective(
     const ruleText = isRequire
       ? `【主从并行 · 强制调用指定子 Agent】请作为主编排 Agent 运行：本任务**必须**为以下全部 ${effectiveList.length} 个指定子 Agent（${names}）分别派发任务，不可跳过任何一个；可将互不冲突的子任务并行派发。派发时须完整遵守各自权限边界与执行规范，并在 \`- [ ] [角色名] 子任务\` 清单中逐项汇报每个角色的完成状态：`
       : `【主从并行 · 仅限指定子 Agent】请作为主编排 Agent 运行：本任务**仅允许**从以下 ${effectiveList.length} 个指定子 Agent（${names}）中按需挑选并并行派发，**严禁**自行创建或调用列表之外的其他子 Agent 角色。派发时须完整遵守各自权限边界与执行规范，并用 \`- [ ] [角色名] 子任务\` 清单汇报进度：`;
-    return `${ruleText}\n${catalog}`;
+    return `${ruleText}\n${catalog}${mcpGatewayNote}`;
   }
 
-  return isRequire
-    ? `【主从并行 · 强制指定角色】请确保已为全部指定子 Agent（${names}）派发并完成对应任务，未完成的角色请立即补派或推进，并更新 \`- [ ] [角色名] 子任务\` 进度清单。`
-    : `【主从并行 · 仅限指定角色】请继续仅在指定子 Agent（${names}）范围内按需并行派发（禁止调用列表外角色），并更新 \`- [ ] [角色名] 子任务\` 进度清单。`;
+  return (
+    (isRequire
+      ? `【主从并行 · 强制指定角色】请确保已为全部指定子 Agent（${names}）派发并完成对应任务，未完成的角色请立即补派或推进，并更新 \`- [ ] [角色名] 子任务\` 进度清单。`
+      : `【主从并行 · 仅限指定角色】请继续仅在指定子 Agent（${names}）范围内按需并行派发（禁止调用列表外角色），并更新 \`- [ ] [角色名] 子任务\` 进度清单。`) +
+    mcpGatewayNote
+  );
 }
 
 export function buildContinuePrompt(
   config: AgentConfig,
   nextRound: number,
-  includeOrchestrator = true
+  includeOrchestrator = true,
+  awaitingPlan = false
 ): string {
   const maxText = config.maxRounds > 0 ? String(config.maxRounds) : '∞';
   const kw = getPrimaryKeyword(config);
   const verifiedKw = (config.verifiedKeyword || '[VERIFIED_DONE]').trim();
   const mcpList = getNormalizedMcpList(config.mcpMention);
 
-  const base = (config.continuePrompt || '')
-    .replace(/\{round\}/g, String(nextRound))
-    .replace(/\{max\}/g, maxText)
-    .replace(/\{keyword\}/g, kw)
-    .replace(/\{verified_keyword\}/g, verifiedKw)
-    .replace(/\{mcp\}/g, mcpList.map((n) => `@${n}`).join(' '));
+  let base: string;
+  if (awaitingPlan && config.planFirstMode) {
+    const planKw = (config.planPauseKeyword || '[PLAN_READY]').trim() || '[PLAN_READY]';
+    base = `请继续完成只读调研（第 ${nextRound}/${maxText} 轮，确认方案前请勿修改代码或执行写入操作），整理出清晰的修改方案、涉及文件与 \`- [ ]\` 待办清单。在所有调研与子 Agent 全部完成并输出完整方案前，严禁在正文、进度汇报或派发说明中提及或拼写 ${planKw}；仅在完整方案全部输出完毕后，于回复最末单独另起一行输出纯文本 ${planKw} 暂停等待人工确认。`;
+  } else {
+    base = (config.continuePrompt || '')
+      .replace(/\{round\}/g, String(nextRound))
+      .replace(/\{max\}/g, maxText)
+      .replace(/\{keyword\}/g, kw)
+      .replace(/\{verified_keyword\}/g, verifiedKw)
+      .replace(/\{mcp\}/g, mcpList.map((n) => `@${n}`).join(' '));
+  }
 
   if (includeOrchestrator && config.orchestratorParallelMode) {
     const orch = buildOrchestratorDirective(config, 'continue');
@@ -345,19 +431,19 @@ export function buildContinuePrompt(
 
 export function buildStartPrompt(config: AgentConfig): string {
   const initial = (config.initialGoal || '').trim();
-  const base = initial || buildContinuePrompt(config, 1, false);
+  const base = initial || buildContinuePrompt(config, 1, false, config.planFirstMode);
   const directives: string[] = [];
 
-  if (config.planFirstMode) {
+  if (config.planFirstMode && initial) {
     const planKw = (config.planPauseKeyword || '[PLAN_READY]').trim() || '[PLAN_READY]';
     directives.push(
-      `【先出计划模式】本轮请先只读调研，不要修改代码或执行写入操作。请给出清晰的修改方案、涉及文件与 \`- [ ]\` 待办清单，并在末尾输出 ${planKw} 暂停等待人工确认。`
+      `【先出计划模式】本轮请先只读调研，不要修改代码或执行写入操作。请给出清晰的修改方案、涉及文件与 \`- [ ]\` 待办清单。在所有调研与子 Agent 全部完成并输出完整方案前，严禁在正文、进度汇报或派发说明中提及或拼写 ${planKw}；仅在完整方案全部输出完毕后，于回复最末单独另起一行输出纯文本 ${planKw} 暂停等待人工确认。`
     );
-  } else if (initial) {
+  } else if (!config.planFirstMode && initial) {
     const doneKw = getPrimaryKeyword(config);
     if (doneKw && !initial.includes(doneKw)) {
       directives.push(
-        `【自动续跑协议】请直接推进并完成上述目标，用 \`- [ ]\` 清单持续汇报进度；只有在所有目标彻底完成并验证无误后，才在回复末尾输出 ${doneKw}。`
+        `【自动续跑协议】请直接推进并完成上述目标，用 \`- [ ]\` 清单持续汇报进度；未完成前严禁在正文或进度汇报中提及 ${doneKw}，只有在所有目标彻底完成并验证无误后，才在回复最末单独另起一行输出纯文本 ${doneKw}。`
       );
     }
   }

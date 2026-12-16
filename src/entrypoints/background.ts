@@ -30,13 +30,17 @@ import {
   parseUsageResponse,
 } from '../adapters/usage-api';
 import {
+  loadAvailableMcps,
   loadConfig,
+  loadRuntimeSessions,
   loadThinkingPref,
   loadUsageCache,
   loadUsageIntervalMs,
   loadUsageSignature,
   loadWizPrefix,
+  saveAvailableMcps,
   saveConfig,
+  saveRuntimeSessions,
   saveThinkingPref,
   saveUsageCache,
   saveUsageIntervalMs,
@@ -68,33 +72,107 @@ export default defineBackground(() => {
   const pausedByPathSwitch = new Set<number>();
   const panelPorts = new Set<chrome.runtime.Port>();
   let activeTabId: number | null = null;
-  let initialized = false;
+  let initPromise: Promise<void> | null = null;
+  let persistSessionsTimer: ReturnType<typeof setTimeout> | null = null;
 
-  async function initOnce() {
-    if (initialized) return;
-    initialized = true;
-    config = await loadConfig();
-    thinking = await loadThinkingPref();
-    wizPrefix = await loadWizPrefix();
-    usageSignature = await loadUsageSignature();
-    usage.data = await loadUsageCache();
-    usage.intervalMs = await loadUsageIntervalMs();
+  function serializeSessionsRecord(): Record<number, TabSessionState> {
+    const record: Record<number, TabSessionState> = {};
+    for (const [id, s] of sessions.entries()) {
+      record[id] = s;
+    }
+    return record;
+  }
 
-    // Open side panel on toolbar icon click
-    chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => {});
+  function schedulePersistSessions(immediate = false) {
+    if (immediate) {
+      if (persistSessionsTimer !== null) {
+        clearTimeout(persistSessionsTimer);
+        persistSessionsTimer = null;
+      }
+      void saveRuntimeSessions(serializeSessionsRecord());
+      return;
+    }
+    // Throttle routine streaming persists to once per 2.5s to avoid storage I/O churn
+    if (persistSessionsTimer !== null) return;
+    persistSessionsTimer = setTimeout(() => {
+      persistSessionsTimer = null;
+      void saveRuntimeSessions(serializeSessionsRecord());
+    }, 2500);
+  }
 
-    // Set up persistent MV3 alarms
-    chrome.alarms.create(ALARM_TICK, { periodInMinutes: 0.5 });
-    scheduleUsageAlarm();
-    refreshUsageQuota();
+  async function hydratePersistedSessions() {
+    const stored = await loadRuntimeSessions();
+    const entries = Object.entries(stored);
+    if (entries.length === 0) return;
 
-    // Seed active tab
+    let openTabIds = new Set<number>();
     try {
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (tab?.id && tab.url?.startsWith('https://gemini.google.com/')) {
-        activeTabId = tab.id;
+      const allTabs = await chrome.tabs.query({});
+      for (const t of allTabs) {
+        if (typeof t.id === 'number') openTabIds.add(t.id);
       }
     } catch {}
+
+    let pruned = false;
+    for (const [rawId, state] of entries) {
+      const id = Number(rawId);
+      if (!Number.isFinite(id) || !state || typeof state !== 'object') continue;
+      if (openTabIds.size > 0 && !openTabIds.has(id)) {
+        pruned = true;
+        chrome.alarms.clear(`${ALARM_QUOTA_WAKE_PREFIX}${id}`).catch(() => {});
+        continue;
+      }
+      if (!sessions.has(id)) {
+        sessions.set(id, state);
+      }
+    }
+    if (pruned) {
+      schedulePersistSessions(true);
+    }
+  }
+
+  function initOnce(): Promise<void> {
+    if (!initPromise) {
+      initPromise = (async () => {
+        const [cfg, thinkPref, prefix, sig, cachedUsage, intervalMs, savedMcps] = await Promise.all([
+          loadConfig(),
+          loadThinkingPref(),
+          loadWizPrefix(),
+          loadUsageSignature(),
+          loadUsageCache(),
+          loadUsageIntervalMs(),
+          loadAvailableMcps(),
+        ]);
+        config = cfg;
+        thinking = thinkPref;
+        wizPrefix = prefix;
+        usageSignature = sig;
+        usage.data = cachedUsage;
+        usage.intervalMs = intervalMs;
+        if (savedMcps.length > 0 && availableMcps.length === 0) {
+          availableMcps = savedMcps;
+        }
+
+        await hydratePersistedSessions();
+
+        // Open side panel on toolbar icon click (Chromium MV3)
+        chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => {});
+
+        // Set up persistent MV3 alarms
+        chrome.alarms.create(ALARM_TICK, { periodInMinutes: 0.5 });
+        scheduleUsageAlarm();
+        void refreshUsageQuota();
+
+        // Seed active tab
+        try {
+          const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+          if (tab?.id && tab.url?.startsWith('https://gemini.google.com/')) {
+            activeTabId = tab.id;
+          }
+        } catch {}
+      })();
+    }
+    return initPromise;
   }
 
   function scheduleUsageAlarm() {
@@ -102,22 +180,24 @@ export default defineBackground(() => {
     chrome.alarms.create(ALARM_USAGE, { periodInMinutes: minutes });
   }
 
+  const lastObsSignature = new Map<number, string>();
+
   function buildSnapshot(): FullSnapshot {
-    const record: Record<number, TabSessionState> = {};
-    for (const [id, s] of sessions.entries()) {
-      record[id] = s;
-    }
     return {
       activeTabId,
       config,
       usage,
       thinking,
       availableMcps,
-      sessions: record,
+      sessions: serializeSessionsRecord(),
     };
   }
 
-  function broadcastSnapshot() {
+  function broadcastSnapshot(persist = true, immediatePersist = false) {
+    if (persist) {
+      schedulePersistSessions(immediatePersist);
+    }
+    if (panelPorts.size === 0) return;
     const snap = buildSnapshot();
     for (const port of panelPorts) {
       try {
@@ -205,20 +285,34 @@ export default defineBackground(() => {
             const m = location.pathname.match(/^(\/u\/\d+)(?:\/|$)/);
             const cleanPrefix = (m ? m[1] : '') || (pref && pref.startsWith('/') ? pref : '');
             const base = `${cleanPrefix}/_/BardChatUi/graphql`;
-            const getToken = async () => {
+            const win = window as unknown as {
+              __gwaXsrfCache?: { prefix: string; token: string; at: number };
+            };
+            const getToken = async (force = false) => {
+              const cached = win.__gwaXsrfCache;
+              if (
+                !force &&
+                cached &&
+                cached.prefix === cleanPrefix &&
+                Date.now() - cached.at < 20 * 60_000
+              ) {
+                return cached.token;
+              }
               const r = await fetch(`${base}/xsrfToken`, {
                 credentials: 'include',
                 signal: ctrl.signal,
               });
               if (!r.ok) throw new Error(`XSRF HTTP ${r.status}`);
               const raw = (await r.text()).trim().replace(/^\)\]\}'\s*/, '');
+              let tok = raw;
               if (raw.startsWith('{')) {
                 try {
                   const o = JSON.parse(raw);
-                  return o.token || o.xsrfToken || raw;
+                  tok = o.token || o.xsrfToken || raw;
                 } catch {}
               }
-              return raw;
+              win.__gwaXsrfCache = { prefix: cleanPrefix, token: tok, at: Date.now() };
+              return tok;
             };
             const run = async (token: string) =>
               fetch(`${base}/schemas/GEMINI_WEB_GRAPHQL/executeQuery`, {
@@ -239,10 +333,10 @@ export default defineBackground(() => {
                   },
                 }),
               });
-            let token = await getToken();
+            let token = await getToken(false);
             let res = await run(token);
             if (res.status === 400 || res.status === 401 || res.status === 403) {
-              token = await getToken();
+              token = await getToken(true);
               res = await run(token);
             }
             const text = await res.text();
@@ -368,7 +462,7 @@ export default defineBackground(() => {
       };
       notifyUser(titleMap[status] || 'Gemini Agent 状态更新', reason);
     }
-    broadcastSnapshot();
+    broadcastSnapshot(true, true);
   }
 
   async function triggerNextRound(
@@ -417,6 +511,26 @@ export default defineBackground(() => {
       const obs = await sendTabCommand<DomObservation>(session.tabId, { type: 'CMD_GET_OBS' });
       if (!obs) {
         stopSession(session, 'paused', '无法连接到 Gemini 页面，请确认标签页未关闭或刷新页面', true);
+        return;
+      }
+
+      const subagentsActive = Boolean(
+        config.waitForSubagents && (obs.runningSubagentsCount || 0) > 0
+      );
+      if (obs.isGenerating || subagentsActive) {
+        session.runningSubagentsCount = obs.runningSubagentsCount || 0;
+        session.status = 'waiting_gen';
+        session.sawGeneratingInTurn = true;
+        session.cooldownLeft = 0;
+        session.lastModelChangeAt = Date.now();
+        pushLog(
+          session,
+          subagentsActive
+            ? `发送前检测到 ${session.runningSubagentsCount} 个子智能体仍在运行，暂缓续跑并继续等待…`
+            : '发送前检测到模型仍在生成中，暂缓续跑并继续等待…',
+          'info'
+        );
+        broadcastSnapshot();
         return;
       }
 
@@ -472,11 +586,14 @@ export default defineBackground(() => {
   async function processObservation(tabId: number, obs: DomObservation) {
     const session = getOrCreateSession(tabId, obs.url, obs.title);
     const pathChanged = Boolean(session.pathname && obs.pathname && session.pathname !== obs.pathname);
+    const prevContextTokens = session.contextTokens || 0;
+    const nextContextTokens = obs.contextTokens || 0;
+
     session.title = obs.title;
     session.url = obs.url;
     session.pathname = obs.pathname;
     session.isTaskMode = obs.isTaskMode;
-    session.contextTokens = obs.contextTokens || 0;
+    session.contextTokens = nextContextTokens;
     session.contextTurns = obs.contextTurns || 0;
     session.contextSource = obs.contextSource || 'dom';
     if (obs.tps) {
@@ -494,8 +611,28 @@ export default defineBackground(() => {
       }
     }
 
+    const obsSig = [
+      session.status,
+      obs.pathname,
+      obs.title,
+      Number(obs.isTaskMode),
+      Number(obs.isGenerating),
+      obs.runningSubagentsCount,
+      obs.latestResponseCount,
+      obs.latestResponseText.length,
+      nextContextTokens,
+      obs.contextSource,
+      Number(Boolean(obs.tps?.active)),
+      obs.tps?.current || 0,
+      obs.errorBannerText || '',
+      obs.approvalPrompt?.id || '',
+      session.todoProgress ? `${session.todoProgress.done}/${session.todoProgress.total}` : '',
+    ].join('|');
+    const obsChanged = lastObsSignature.get(tabId) !== obsSig;
+    lastObsSignature.set(tabId, obsSig);
+
     if (sendingLocks.has(tabId)) {
-      broadcastSnapshot();
+      if (obsChanged) broadcastSnapshot(false);
       return;
     }
 
@@ -514,7 +651,7 @@ export default defineBackground(() => {
           recentAuto && recentAuto.id === prompt.id && Date.now() - recentAuto.at < 3500;
 
         if (alreadyPendingSame || recentlyAllowedSame) {
-          broadcastSnapshot();
+          if (obsChanged) broadcastSnapshot(false);
           return;
         }
 
@@ -522,7 +659,8 @@ export default defineBackground(() => {
           prompt.toolName,
           prompt.summary,
           config,
-          session.sessionAllowList
+          session.sessionAllowList,
+          prompt.rawText
         );
 
         if (evalRes.action === 'allow') {
@@ -594,10 +732,10 @@ export default defineBackground(() => {
         session.stopReason = '';
         session.lastModelChangeAt = Date.now();
         pushLog(session, '已切回原对话，Goal 自动恢复监控与续跑', 'ok');
-        broadcastSnapshot();
+        broadcastSnapshot(true, true);
         // Fall through to process current observation immediately
       } else {
-        broadcastSnapshot();
+        if (obsChanged) broadcastSnapshot(false);
         return;
       }
     }
@@ -623,6 +761,7 @@ export default defineBackground(() => {
     if (obs.errorBannerText && !obs.isGenerating && session.status === 'waiting_gen') {
       if (config.autoRetryOnError && session.consecutiveRetries < config.maxAutoRetries) {
         session.consecutiveRetries += 1;
+        session.pendingStallRecovery = false;
         pushLog(
           session,
           `看门狗捕获页面错误「${obs.errorBannerText.slice(0, 48)}」，尝试自动恢复 (${session.consecutiveRetries}/${config.maxAutoRetries})`,
@@ -654,15 +793,26 @@ export default defineBackground(() => {
     // 4. Waiting for model generation to finish
     session.runningSubagentsCount = obs.runningSubagentsCount || 0;
     const waitingSubagents = Boolean(config.waitForSubagents && session.runningSubagentsCount > 0);
+    const netStreamFresh = Boolean(
+      obs.tps?.active && obs.tps.updatedAt && Date.now() - obs.tps.updatedAt < 10_000
+    );
+    const effectivelyGenerating = obs.isGenerating || netStreamFresh;
     const snap = `${obs.latestResponseCount}:${obs.latestResponseText.slice(-200)}`;
     if (session.status === 'waiting_gen') {
-      if (obs.isGenerating || waitingSubagents) {
+      if (effectivelyGenerating || waitingSubagents) {
         session.sawGeneratingInTurn = true;
+      }
+      // Keep stall watchdog fresh when hidden CoT / tool streams grow network tokens even before prose renders
+      if (
+        nextContextTokens > prevContextTokens ||
+        (obs.tps?.active && obs.tps.updatedAt && Date.now() - obs.tps.updatedAt < 4000)
+      ) {
+        session.lastModelChangeAt = Date.now();
       }
       if (waitingSubagents) {
         // Keep stall watchdog fresh while background subagents are actively running
         session.lastModelChangeAt = Date.now();
-        broadcastSnapshot();
+        if (obsChanged) broadcastSnapshot();
         return;
       }
       if (obs.latestResponseText !== session.lastModelText) {
@@ -677,10 +827,28 @@ export default defineBackground(() => {
       const elapsed = Date.now() - session.turnStartedAt;
       const stableMs = Date.now() - session.lastModelChangeAt;
 
-      // Stall watchdog: (1) thinking/generating stuck with zero text updates, OR (2) sent message with zero response/freeze
+      // 4.0 Post-stall tab reload self-healing: don't stare at an idle reloaded page for another 300s
+      if (session.pendingStallRecovery && !effectivelyGenerating && elapsed >= 4500) {
+        session.pendingStallRecovery = false;
+        if (snap !== session.preSendModelSnapshot) {
+          // Server completed the turn while frontend was frozen -> settle this turn immediately
+          session.sawGeneratingInTurn = true;
+          pushLog(session, '页面刷新后检测到本轮回复已生成完毕，继续结算…', 'ok');
+        } else {
+          // Interrupted turn produced no response -> re-drive via short cooldown
+          session.status = 'cooldown';
+          session.cooldownLeft = Math.max(2, Number(config.cooldownSec) || 4);
+          pushLog(session, '页面刷新恢复完成，准备重新推进当前目标…', 'info');
+          broadcastSnapshot(true, true);
+          return;
+        }
+      }
+
+      // Stall watchdog: (1) thinking/generating stuck with zero text/network updates, OR (2) sent message with zero response/freeze
       const stallMs = Math.max(30, config.stallTimeoutSec || 300) * 1000;
-      const isThinkingStall = obs.isGenerating && stableMs >= stallMs;
-      const isSilentFreeze = !obs.isGenerating && !session.sawGeneratingInTurn && elapsed >= stallMs;
+      const isThinkingStall = effectivelyGenerating && stableMs >= stallMs;
+      const isSilentFreeze =
+        !effectivelyGenerating && !session.sawGeneratingInTurn && elapsed >= stallMs;
       if (isThinkingStall || isSilentFreeze) {
         const stalledSec = Math.round((isThinkingStall ? stableMs : elapsed) / 1000);
         const reason = isThinkingStall ? '卡思考/生成假死' : '发送后页面无响应';
@@ -695,13 +863,14 @@ export default defineBackground(() => {
           session.turnStartedAt = Date.now();
           session.lastModelChangeAt = Date.now();
           session.sawGeneratingInTurn = false;
+          session.pendingStallRecovery = true;
           lastStallReloadAt.set(tabId, Date.now());
           pushLog(
             session,
             `看门狗捕获「${reason}」（已持续 ${stalledSec}s），自动刷新页面恢复 (${session.consecutiveRetries}/${maxReloads})…`,
             'warn'
           );
-          broadcastSnapshot();
+          broadcastSnapshot(true, true);
           try {
             await chrome.tabs.reload(tabId);
           } catch {}
@@ -717,12 +886,13 @@ export default defineBackground(() => {
       }
 
       const hasFinished =
-        !obs.isGenerating &&
+        !effectivelyGenerating &&
         ((session.sawGeneratingInTurn && stableMs >= 2000) ||
           (elapsed >= 8000 && snap !== session.preSendModelSnapshot && stableMs >= 2500));
 
       if (hasFinished) {
         const latestText = obs.latestResponseText;
+        const signalText = obs.latestSignalText ?? latestText;
 
         // Refresh usage silently after turn completes to keep telemetry fresh
         if (Date.now() - (usage.data?.fetchedAt || 0) > 15_000) {
@@ -731,7 +901,7 @@ export default defineBackground(() => {
 
         // 4a. Check verified completion keyword (when verification gate is active)
         if (session.verificationTriggered) {
-          const verifiedMatch = checkKeywordMatch(latestText, config.verifiedKeyword, config);
+          const verifiedMatch = checkKeywordMatch(signalText, config.verifiedKeyword, config);
           if (verifiedMatch) {
             if (config.requireHumanReviewOnDone) {
               stopSession(
@@ -757,7 +927,7 @@ export default defineBackground(() => {
 
         // 4a-plan. Plan-First Gate: check [PLAN_READY] BEFORE stopKeywords so mentioning [GOAL_DONE] inside a plan never triggers completion/verification
         if (config.planPauseKeyword.trim() && !session.planApproved) {
-          const planMatch = checkKeywordMatch(latestText, config.planPauseKeyword, config);
+          const planMatch = checkKeywordMatch(signalText, config.planPauseKeyword, config);
           if (planMatch) {
             stopSession(
               session,
@@ -773,7 +943,7 @@ export default defineBackground(() => {
         const inUnapprovedPlanPhase = config.planFirstMode && !session.planApproved;
         const matchedKw = inUnapprovedPlanPhase
           ? null
-          : checkKeywordMatch(latestText, config.stopKeywords, config);
+          : checkKeywordMatch(signalText, config.stopKeywords, config);
         if (matchedKw) {
           if (config.verificationGate && !session.verificationTriggered) {
             session.verificationTriggered = true;
@@ -807,7 +977,7 @@ export default defineBackground(() => {
 
         // 4c. Check [PLAN_READY] pause point even outside planFirstMode (e.g. user manually wrote [PLAN_READY] in prompt)
         if (config.planPauseKeyword.trim() && session.planApproved) {
-          const planMatch = checkKeywordMatch(latestText, config.planPauseKeyword, config);
+          const planMatch = checkKeywordMatch(signalText, config.planPauseKeyword, config);
           if (planMatch) {
             session.planApproved = false;
             stopSession(
@@ -909,6 +1079,19 @@ export default defineBackground(() => {
         return;
       }
 
+      // If the response text grew during cooldown (e.g. trailing [GOAL_DONE] / [PLAN_READY] finished rendering
+      // after a brief streaming pause), bounce back to waiting_gen so it settles cleanly instead of double-sending.
+      if (obs.latestResponseText && obs.latestResponseText !== session.lastModelText) {
+        session.lastModelText = obs.latestResponseText;
+        session.lastModelChangeAt = Date.now();
+        session.status = 'waiting_gen';
+        session.sawGeneratingInTurn = true;
+        session.cooldownLeft = 0;
+        pushLog(session, '冷却期间检测到本轮回复仍有更新，返回等待并重新结算…', 'info');
+        broadcastSnapshot();
+        return;
+      }
+
       session.cooldownLeft -= 1;
       if (session.cooldownLeft <= 0) {
         // Priority: 1) verification gate prompt 2) manual/watchdog steering queue 3) normal continuePrompt
@@ -923,10 +1106,11 @@ export default defineBackground(() => {
           session.steeringQueue = '';
           await triggerNextRound(session, steer, '发送插队纠偏指令');
         } else {
+          const awaitingPlan = Boolean(config.planFirstMode && !session.planApproved);
           await triggerNextRound(
             session,
-            buildContinuePrompt(config, session.currentRound + 1),
-            '自动发送续跑指令'
+            buildContinuePrompt(config, session.currentRound + 1, true, awaitingPlan),
+            awaitingPlan ? '自动续跑（继续完成只读调研方案）' : '自动发送续跑指令'
           );
         }
       } else {
@@ -967,7 +1151,15 @@ export default defineBackground(() => {
     session.consecutiveLoopHits = 0;
     session.recentResponses = [];
     session.verificationTriggered = false;
-    session.planApproved = !config.planFirstMode;
+    const initial = (config.initialGoal || '').trim();
+    const takeoverAfterPlan =
+      !initial &&
+      config.planFirstMode &&
+      Boolean(
+        obs.latestResponseText &&
+          checkKeywordMatch(obs.latestResponseText, config.planPauseKeyword, config)
+      );
+    session.planApproved = !config.planFirstMode || takeoverAfterPlan;
     session.pendingApproval = null;
     session.quotaWakeAt = null;
     session.lockedPath = obs.pathname;
@@ -975,7 +1167,6 @@ export default defineBackground(() => {
       session.verifiedTaskPath = obs.pathname;
     }
 
-    const initial = (config.initialGoal || '').trim();
     if (initial) {
       const modes = [
         config.planFirstMode ? '先出计划' : '',
@@ -983,22 +1174,36 @@ export default defineBackground(() => {
       ].filter(Boolean);
       const label = modes.length > 0 ? `发送初始目标（${modes.join(' + ')}）` : '发送初始目标';
       await triggerNextRound(session, buildStartPrompt(config), label);
-    } else if (obs.isGenerating) {
+    } else if (obs.isGenerating || (config.waitForSubagents && (obs.runningSubagentsCount || 0) > 0)) {
       session.currentRound = 1;
+      session.runningSubagentsCount = obs.runningSubagentsCount || 0;
       session.status = 'waiting_gen';
       session.sawGeneratingInTurn = true;
       session.turnStartedAt = Date.now();
       session.lastModelText = obs.latestResponseText;
       session.lastModelChangeAt = Date.now();
       session.preSendModelSnapshot = '';
-      pushLog(session, '已接管当前进行中的任务（记为第 1 轮），等待完成后自动续跑', 'ok');
+      pushLog(
+        session,
+        session.runningSubagentsCount > 0
+          ? `已接管当前进行中的任务（检测到 ${session.runningSubagentsCount} 个子智能体正在运行），等待完成后自动续跑`
+          : '已接管当前进行中的任务（记为第 1 轮），等待完成后自动续跑',
+        'ok'
+      );
       broadcastSnapshot();
     } else {
-      await triggerNextRound(session, buildStartPrompt(config), '直接接管并发送第 1 轮续跑');
+      const takeoverPrompt = takeoverAfterPlan
+        ? buildContinuePrompt(config, 1, true, false)
+        : buildStartPrompt(config);
+      await triggerNextRound(
+        session,
+        takeoverPrompt,
+        takeoverAfterPlan ? '接管已就绪方案并开始第 1 轮执行' : '直接接管并发送第 1 轮续跑'
+      );
     }
   }
 
-  async function resumeGoalForTab(tabId: number) {
+  async function resumeGoalForTab(tabId: number, immediate = false) {
     const session = sessions.get(tabId);
     if (!session) return;
     const obs = await sendTabCommand<DomObservation>(tabId, { type: 'CMD_GET_OBS' });
@@ -1008,25 +1213,41 @@ export default defineBackground(() => {
       return;
     }
 
+    if (session.status === 'pending_plan') {
+      session.planApproved = true;
+    }
     session.lockedPath = obs.pathname;
     if (obs.isTaskMode) session.verifiedTaskPath = obs.pathname;
     session.stopReason = '';
     session.consecutiveLoopHits = 0;
     session.consecutiveRetries = 0;
+    session.pendingStallRecovery = false;
     session.quotaWakeAt = null;
 
-    if (obs.isGenerating) {
+    if (obs.isGenerating || (config.waitForSubagents && (obs.runningSubagentsCount || 0) > 0)) {
+      session.runningSubagentsCount = obs.runningSubagentsCount || 0;
       session.status = 'waiting_gen';
       session.sawGeneratingInTurn = true;
       session.turnStartedAt = Date.now();
       session.lastModelChangeAt = Date.now();
-      pushLog(session, '已恢复 Goal，等待当前生成结束后自动续跑', 'ok');
+      pushLog(
+        session,
+        session.runningSubagentsCount > 0
+          ? `已恢复 Goal，检测到 ${session.runningSubagentsCount} 个子智能体正在运行，等待完成后再续跑`
+          : '已恢复 Goal，等待当前生成结束后自动续跑',
+        'ok'
+      );
+      broadcastSnapshot(true, true);
+    } else if (immediate && session.steeringQueue.trim()) {
+      const steer = session.steeringQueue.trim();
+      session.steeringQueue = '';
+      await triggerNextRound(session, steer, '发送人工确认/纠偏指令');
     } else {
       session.status = 'cooldown';
-      session.cooldownLeft = Math.max(1, Number(config.cooldownSec) || 4);
+      session.cooldownLeft = immediate ? 1 : Math.max(1, Number(config.cooldownSec) || 4);
       pushLog(session, `已恢复 Goal，${session.cooldownLeft} 秒后进入下一轮`, 'ok');
+      broadcastSnapshot(true, true);
     }
-    broadcastSnapshot();
   }
 
   // ==================== Event Listeners ====================
@@ -1201,14 +1422,14 @@ export default defineBackground(() => {
               ? `【方案已确认，开始执行】请严格按上述已确认的方案开始落地执行，并补充遵守以下要求：${fb}。全部完成并验证无误后，再在回复末尾输出 ${doneKw}。`
               : `【方案已确认，开始执行】请严格按上述已确认的方案与待办清单开始落地执行；全部完成并验证无误后，再在回复末尾输出 ${doneKw}。`;
             pushLog(s, fb ? `方案已确认（含补充要求），开始执行` : '方案已确认，开始正式执行', 'ok');
-            await resumeGoalForTab(msg.tabId);
+            await resumeGoalForTab(msg.tabId, true);
           } else {
             s.planApproved = false;
             const planKw = (config.planPauseKeyword || '[PLAN_READY]').trim() || '[PLAN_READY]';
             const reviseText = fb || '请补充更具体的修改细节、涉及文件与风险点。';
             s.steeringQueue = `【方案修改意见（本轮仍仅调整方案，暂勿修改代码）】${reviseText}。请更新实施方案与 \`- [ ]\` 待办清单，并在末尾再次输出 ${planKw} 等待确认。`;
             pushLog(s, '已发送方案修改意见，等待模型重新出方案', 'warn');
-            await resumeGoalForTab(msg.tabId);
+            await resumeGoalForTab(msg.tabId, true);
           }
           sendResponse({ ok: true });
           return;
@@ -1231,7 +1452,7 @@ export default defineBackground(() => {
               await saveConfig(config);
               pushLog(s, `轮次上限已自动顺延至 ${config.maxRounds} 轮`, 'info');
             }
-            await resumeGoalForTab(msg.tabId);
+            await resumeGoalForTab(msg.tabId, true);
           }
           sendResponse({ ok: true });
           return;
@@ -1305,6 +1526,7 @@ export default defineBackground(() => {
               merged.push(clean);
             }
             availableMcps = merged;
+            void saveAvailableMcps(availableMcps);
             broadcastSnapshot();
             sendResponse({ ok: true, tools: availableMcps });
           } else {
@@ -1341,6 +1563,7 @@ export default defineBackground(() => {
   chrome.tabs.onRemoved.addListener((tabId) => {
     lastStallReloadAt.delete(tabId);
     lastAutoAllowedPrompt.delete(tabId);
+    lastObsSignature.delete(tabId);
     pausedByPathSwitch.delete(tabId);
     sendingLocks.delete(tabId);
     if (sessions.delete(tabId)) {
@@ -1349,7 +1572,7 @@ export default defineBackground(() => {
         const next = sessions.keys().next();
         activeTabId = next.done ? null : next.value;
       }
-      broadcastSnapshot();
+      broadcastSnapshot(true, true);
     }
   });
 
@@ -1382,13 +1605,14 @@ export default defineBackground(() => {
               s.turnStartedAt = Date.now();
               s.lastModelChangeAt = Date.now();
               s.sawGeneratingInTurn = false;
+              s.pendingStallRecovery = true;
               lastStallReloadAt.set(s.tabId, Date.now());
               pushLog(
                 s,
                 `看门狗检测到页面彻底失联/卡死，自动刷新标签页恢复 (${s.consecutiveRetries}/${maxReloads})…`,
                 'warn'
               );
-              broadcastSnapshot();
+              broadcastSnapshot(true, true);
               try {
                 await chrome.tabs.reload(s.tabId);
               } catch {}

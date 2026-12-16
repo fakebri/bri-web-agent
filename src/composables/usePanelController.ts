@@ -1,0 +1,373 @@
+import { computed, onMounted, onUnmounted, ref } from 'vue';
+import {
+  DEFAULT_CONFIG,
+  type AgentConfig,
+  type FullSnapshot,
+  type PanelToBgMessage,
+  type TabSessionState,
+} from '../core/types';
+
+export const TIER_MAP: Record<string, string> = {
+  TIER_NEON: 'ULTRA',
+  TIER_ULTRA: 'ULTRA',
+  TIER_PRO: 'PRO',
+  TIER_PLUS: 'PLUS',
+  TIER_FREE: 'FREE',
+};
+
+export const INTERVAL_OPTIONS = [
+  { label: '1分钟', ms: 60_000 },
+  { label: '3分钟', ms: 180_000 },
+  { label: '5分钟', ms: 300_000 },
+  { label: '10分钟', ms: 600_000 },
+];
+
+export const THINKING_OPTIONS = [
+  { level: 1, label: '低' },
+  { level: 4, label: '中' },
+  { level: 2, label: '高' },
+];
+
+export interface UsePanelControllerOptions {
+  autoReconnect?: boolean;
+  emptySessionHint?: string;
+}
+
+const CONFIG_DEBOUNCE_MS = 250;
+const TEXT_EDIT_LOCK_MS = 900;
+const IMMEDIATE_EDIT_LOCK_MS = 400;
+const PORT_RECONNECT_MS = 3_000;
+
+export function formatPct(ratio: number | null | undefined, compact = false): string {
+  if (typeof ratio !== 'number' || Number.isNaN(ratio)) return '--';
+  const pct = ratio * 100;
+  if (pct === 0) return '0%';
+  if (pct < 1) return `${pct.toFixed(compact ? 1 : 2)}%`;
+  if (pct < 10) return `${pct.toFixed(1)}%`;
+  return `${Math.round(pct)}%`;
+}
+
+export function formatCredits(num: number | null | undefined): string {
+  if (typeof num !== 'number' || Number.isNaN(num)) return '';
+  return `剩 ${num.toLocaleString('zh-CN')}`;
+}
+
+export function formatTokens(num: number | null | undefined): string {
+  if (typeof num !== 'number' || !Number.isFinite(num) || num <= 0) return '0';
+  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(2)}M`;
+  if (num >= 1_000) return `${(num / 1000).toFixed(1)}k`;
+  return String(num);
+}
+
+export function formatResetTime(iso: string | null | undefined, compact = false): string {
+  if (!iso) return compact ? '--' : '重置 --';
+  const target = new Date(iso);
+  if (Number.isNaN(target.getTime())) return compact ? '--' : '重置 --';
+  const now = new Date();
+  const diffMs = target.getTime() - now.getTime();
+  const sameDay =
+    target.getFullYear() === now.getFullYear() &&
+    target.getMonth() === now.getMonth() &&
+    target.getDate() === now.getDate();
+
+  const hh = String(target.getHours()).padStart(2, '0');
+  const mm = String(target.getMinutes()).padStart(2, '0');
+  const clock = sameDay ? `${hh}:${mm}` : `${target.getMonth() + 1}/${target.getDate()} ${hh}:${mm}`;
+
+  if (diffMs <= 0) return compact ? `${hh}:${mm} (即将重置)` : `重置 ${clock} (即将重置)`;
+  const totalMin = Math.ceil(diffMs / 60_000);
+  if (compact) {
+    const h = Math.floor(totalMin / 60);
+    const m = totalMin % 60;
+    return h > 0 ? `${hh}:${mm} (${h}h${m}m后)` : `${hh}:${mm} (${m}m后)`;
+  }
+
+  const days = Math.floor(totalMin / 1440);
+  const hours = Math.floor((totalMin % 1440) / 60);
+  const mins = totalMin % 60;
+  const countdown =
+    days > 0 ? `${days}天${hours}小时后` : hours > 0 ? `${hours}小时${mins}分后` : `${mins}分钟后`;
+  return `重置 ${clock} (${countdown})`;
+}
+
+export function formatClock(ts: number | undefined): string {
+  if (!ts) return '--:--:--';
+  const d = new Date(ts);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+}
+
+export function levelColor(ratio: number | null | undefined): string {
+  if (typeof ratio !== 'number' || Number.isNaN(ratio)) return 'var(--muted)';
+  if (ratio >= 0.85) return 'var(--danger)';
+  if (ratio >= 0.6) return 'var(--warn)';
+  return 'var(--ok)';
+}
+
+export function usePanelController(options?: UsePanelControllerOptions) {
+  const snapshot = ref<FullSnapshot>({
+    activeTabId: null,
+    config: { ...DEFAULT_CONFIG },
+    usage: { loading: false, error: null, data: null, intervalMs: 180_000 },
+    thinking: null,
+    availableMcps: [],
+    sessions: {},
+  });
+
+  const manualTabId = ref<number | null>(null);
+  const discoveringMcps = ref(false);
+  const discoverMcpError = ref<string | null>(null);
+
+  let port: chrome.runtime.Port | null = null;
+  let reconnectTimer: number | null = null;
+  let pendingConfigPatch: Partial<AgentConfig> = {};
+  let configDebounceTimer: number | null = null;
+  let localConfigLockUntil = 0;
+  let imeComposing = false;
+  let hydratedOnce = false;
+  let unmounted = false;
+
+  const onCompositionStart = () => {
+    imeComposing = true;
+  };
+  const onCompositionEnd = () => {
+    imeComposing = false;
+    localConfigLockUntil = Math.max(localConfigLockUntil, Date.now() + TEXT_EDIT_LOCK_MS);
+  };
+
+  function hasPendingConfig(): boolean {
+    return Object.keys(pendingConfigPatch).length > 0;
+  }
+
+  function applyRemoteSnapshot(remoteSnap: FullSnapshot) {
+    if (!remoteSnap || typeof remoteSnap !== 'object') return;
+    const protectLocalConfig =
+      imeComposing || Date.now() < localConfigLockUntil || hasPendingConfig();
+
+    if (protectLocalConfig && hydratedOnce) {
+      snapshot.value = {
+        ...remoteSnap,
+        config: {
+          ...remoteSnap.config,
+          ...snapshot.value.config,
+          ...pendingConfigPatch,
+        },
+      };
+    } else {
+      snapshot.value = {
+        ...remoteSnap,
+        config: {
+          ...remoteSnap.config,
+          ...pendingConfigPatch,
+        },
+      };
+    }
+    hydratedOnce = true;
+  }
+
+  function sendBg<T = any>(msg: PanelToBgMessage): Promise<T | undefined> {
+    return chrome.runtime.sendMessage(msg).catch(() => undefined);
+  }
+
+  function flushPendingConfig() {
+    if (configDebounceTimer !== null) {
+      window.clearTimeout(configDebounceTimer);
+      configDebounceTimer = null;
+    }
+    if (!hasPendingConfig()) return;
+    const patch = { ...pendingConfigPatch };
+    pendingConfigPatch = {};
+    localConfigLockUntil = Math.max(localConfigLockUntil, Date.now() + IMMEDIATE_EDIT_LOCK_MS);
+    void sendBg({ type: 'PANEL_UPDATE_CONFIG', patch });
+  }
+
+  function onUpdateConfig(patch: Partial<AgentConfig>, immediate?: boolean) {
+    const entries = Object.entries(patch);
+    if (entries.length === 0) return;
+
+    snapshot.value.config = { ...snapshot.value.config, ...patch };
+    const isTextEdit = !immediate && entries.some(([, v]) => typeof v === 'string');
+
+    if (isTextEdit) {
+      localConfigLockUntil = Date.now() + TEXT_EDIT_LOCK_MS;
+      pendingConfigPatch = { ...pendingConfigPatch, ...patch };
+      if (configDebounceTimer !== null) {
+        window.clearTimeout(configDebounceTimer);
+      }
+      configDebounceTimer = window.setTimeout(() => {
+        configDebounceTimer = null;
+        flushPendingConfig();
+      }, CONFIG_DEBOUNCE_MS);
+      return;
+    }
+
+    if (configDebounceTimer !== null) {
+      window.clearTimeout(configDebounceTimer);
+      configDebounceTimer = null;
+    }
+    const mergedPatch = { ...pendingConfigPatch, ...patch };
+    pendingConfigPatch = {};
+    localConfigLockUntil = Math.max(localConfigLockUntil, Date.now() + IMMEDIATE_EDIT_LOCK_MS);
+    void sendBg({ type: 'PANEL_UPDATE_CONFIG', patch: mergedPatch });
+  }
+
+  function connectPort() {
+    if (unmounted) return;
+    if (reconnectTimer !== null) {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    try {
+      port = chrome.runtime.connect({ name: 'gwa-sidepanel' });
+      port.onMessage.addListener((msg) => {
+        if (msg && msg.type === 'SNAPSHOT' && msg.snapshot) {
+          applyRemoteSnapshot(msg.snapshot);
+        }
+      });
+      port.onDisconnect.addListener(() => {
+        port = null;
+        if (!unmounted && options?.autoReconnect !== false) {
+          reconnectTimer = window.setTimeout(connectPort, PORT_RECONNECT_MS);
+        }
+      });
+    } catch {
+      if (!unmounted && options?.autoReconnect !== false) {
+        reconnectTimer = window.setTimeout(connectPort, PORT_RECONNECT_MS);
+      }
+    }
+  }
+
+  onMounted(() => {
+    unmounted = false;
+    connectPort();
+    sendBg<FullSnapshot>({ type: 'PANEL_GET_SNAPSHOT' }).then((res) => {
+      if (res && res.config) applyRemoteSnapshot(res);
+    });
+  });
+
+  onUnmounted(() => {
+    unmounted = true;
+    flushPendingConfig();
+    if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+    try {
+      port?.disconnect();
+    } catch {}
+  });
+
+  const sessionList = computed<TabSessionState[]>(() => Object.values(snapshot.value.sessions));
+
+  const selectedTabId = computed<number | null>(() => {
+    const sessions = snapshot.value.sessions;
+    if (manualTabId.value !== null && sessions[manualTabId.value]) {
+      return manualTabId.value;
+    }
+    if (snapshot.value.activeTabId !== null && sessions[snapshot.value.activeTabId]) {
+      return snapshot.value.activeTabId;
+    }
+    const ids = Object.keys(sessions).map(Number);
+    return ids.length > 0 ? ids[0] : null;
+  });
+
+  const currentSession = computed<TabSessionState | null>(() => {
+    if (selectedTabId.value === null) return null;
+    return snapshot.value.sessions[selectedTabId.value] || null;
+  });
+
+  const isActiveSession = computed<boolean>(() => {
+    const st = currentSession.value?.status;
+    return (
+      st === 'waiting_gen' ||
+      st === 'cooldown' ||
+      st === 'waiting_approval' ||
+      st === 'waiting_quota'
+    );
+  });
+
+  const anyApprovalCount = computed<number>(
+    () => sessionList.value.filter((s) => Boolean(s.pendingApproval)).length
+  );
+
+  const anyReviewCount = computed<number>(
+    () =>
+      sessionList.value.filter(
+        (s) => s.status === 'pending_review' || s.status === 'pending_plan'
+      ).length
+  );
+
+  const tierLabel = computed<string>(() => {
+    const t = snapshot.value.usage.data?.subscriptionTier || '';
+    return TIER_MAP[t] || t || '';
+  });
+
+  const maxRoundsText = computed<string>(() =>
+    snapshot.value.config.maxRounds > 0 ? String(snapshot.value.config.maxRounds) : '∞'
+  );
+
+  const statusSummary = computed<string>(() => {
+    const s = currentSession.value;
+    if (!s) return options?.emptySessionHint || '请先打开任意 https://gemini.google.com/ 页面';
+    if (s.status === 'waiting_gen') {
+      if (snapshot.value.config.waitForSubagents !== false && s.runningSubagentsCount > 0) {
+        return `检测到 ${s.runningSubagentsCount} 个子 Agent 仍在后台运行，等待全部完成后再继续…`;
+      }
+      return `正在等待第 ${s.currentRound}/${maxRoundsText.value} 轮生成完成…`;
+    }
+    if (s.status === 'cooldown') {
+      return `第 ${s.currentRound}/${maxRoundsText.value} 轮完成，${s.cooldownLeft} 秒后进入下一轮`;
+    }
+    if (s.status === 'waiting_quota' && s.quotaWakeAt) {
+      const t = new Date(s.quotaWakeAt).toLocaleTimeString('zh-CN', {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      return `额度休眠中：预计 ${t} 重置后自动唤醒续跑`;
+    }
+    return s.stopReason || `${s.isTaskMode ? '任务模式' : '对话模式'} · 待机中`;
+  });
+
+  function onSetThinking(level: number | null) {
+    const opt = THINKING_OPTIONS.find((o) => o.level === level);
+    const pref = opt ? { level: opt.level, label: opt.label, updatedAt: Date.now() } : null;
+    snapshot.value.thinking = pref;
+    void sendBg({ type: 'PANEL_SET_THINKING', pref });
+  }
+
+  async function onDiscoverMcps() {
+    discoveringMcps.value = true;
+    discoverMcpError.value = null;
+    try {
+      const res = await sendBg<{ ok?: boolean; tools?: string[]; error?: string }>({
+        type: 'PANEL_DISCOVER_MCPS',
+        tabId: selectedTabId.value ?? undefined,
+      });
+      if (res?.ok && Array.isArray(res.tools)) {
+        snapshot.value.availableMcps = res.tools;
+      } else {
+        discoverMcpError.value = res?.error || '未获取到可用工具列表';
+      }
+    } catch {
+      discoverMcpError.value = '获取工具列表失败';
+    } finally {
+      discoveringMcps.value = false;
+    }
+  }
+
+  return {
+    snapshot,
+    manualTabId,
+    discoveringMcps,
+    discoverMcpError,
+    sessionList,
+    selectedTabId,
+    currentSession,
+    isActiveSession,
+    anyApprovalCount,
+    anyReviewCount,
+    tierLabel,
+    maxRoundsText,
+    statusSummary,
+    sendBg,
+    onUpdateConfig,
+    onSetThinking,
+    onDiscoverMcps,
+  };
+}

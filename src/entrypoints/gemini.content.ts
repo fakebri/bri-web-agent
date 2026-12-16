@@ -155,7 +155,7 @@ export default defineContentScript({
     let lastFastHeartbeatAt = 0;
 
     window.addEventListener('message', (event) => {
-      if (event.source !== window) return;
+      if (event.source !== window || event.origin !== location.origin) return;
       const data = event.data;
       if (!data || data.source !== 'GWA_MAIN_BRIDGE') return;
       if (data.kind === 'HEADER_THINKING_LEVEL' && typeof data.payload === 'number') {

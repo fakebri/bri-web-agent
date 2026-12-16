@@ -48,11 +48,16 @@ export const SELECTORS = {
     'bard-avatar-thinking',
     '[aria-busy="true"]',
     'mat-progress-bar',
+    'mat-progress-spinner',
+    'mat-spinner',
     '.response-container-header .loading',
+    '[class*="thinking-indicator"]',
   ],
 
   // Subagent / background task cards in Gemini Task Mode
   subagentCards: [
+    'remy-subagents-status-row',
+    '.subagents-status-row',
     'remy-task-card',
     '[class*="subagent"]',
     '[class*="sub-agent"]',
@@ -63,6 +68,7 @@ export const SELECTORS = {
   ],
 
   subagentSpinners: [
+    'thinking-dots-animation',
     'mat-progress-spinner',
     'mat-spinner',
     'mat-progress-bar',

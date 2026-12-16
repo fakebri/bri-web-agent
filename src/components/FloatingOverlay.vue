@@ -5,6 +5,7 @@ import ReviewPanel from './ReviewPanel.vue';
 import TabOverview from './TabOverview.vue';
 import ConfigForm from './ConfigForm.vue';
 import LogViewer from './LogViewer.vue';
+import TodoChecklist from './TodoChecklist.vue';
 import {
   DEFAULT_CONFIG,
   type AgentConfig,
@@ -46,7 +47,7 @@ const snapshot = ref<FullSnapshot>({
 });
 
 const expanded = ref(false);
-const activeView = ref<'usage' | 'goal' | 'tools' | 'tabs'>('usage');
+const activeView = ref<'usage' | 'goal' | 'tools' | 'tabs' | 'todo'>('usage');
 const lightTheme = ref(false);
 const manualTabId = ref<number | null>(null);
 const rootRef = ref<HTMLElement | null>(null);
@@ -54,7 +55,6 @@ const customPos = ref<{ left: number; top: number } | null>(null);
 const isDragging = ref(false);
 const discoveringMcps = ref(false);
 const discoverMcpError = ref<string | null>(null);
-const todoExpanded = ref(false);
 
 let port: chrome.runtime.Port | null = null;
 let reconnectTimer: number | null = null;
@@ -154,7 +154,10 @@ function onPointerMove(e: PointerEvent) {
   }
 }
 
-function onPointerUp(e: PointerEvent, targetView: 'usage' | 'goal' | 'tools' | 'tabs') {
+function onPointerUp(
+  e: PointerEvent,
+  targetView: 'usage' | 'goal' | 'tools' | 'tabs' | 'todo'
+) {
   if (!dragging) return;
   dragging = false;
   isDragging.value = false;
@@ -275,7 +278,10 @@ const anyApprovalCount = computed(
 );
 
 const anyReviewCount = computed(
-  () => sessionList.value.filter((s) => s.status === 'pending_review').length
+  () =>
+    sessionList.value.filter(
+      (s) => s.status === 'pending_review' || s.status === 'pending_plan'
+    ).length
 );
 
 const tierLabel = computed(() => {
@@ -342,14 +348,23 @@ const maxRoundsText = computed(() =>
 
 const goalPillText = computed(() => {
   const s = currentSession.value;
-  const todoSuffix = s?.todoProgress ? ` · ${s.todoProgress.done}/${s.todoProgress.total}` : '';
+  const todoSuffix =
+    s?.todoProgress && !showTodoPill.value
+      ? ` · ${s.todoProgress.done}/${s.todoProgress.total}`
+      : '';
   if (!s || s.status === 'idle' || s.status === 'stopped') {
     return s?.todoProgress ? `进度 ${s.todoProgress.done}/${s.todoProgress.total}` : 'Goal';
   }
-  if (s.status === 'waiting_gen') return `Goal ${s.currentRound}/${maxRoundsText.value}${todoSuffix}`;
+  if (s.status === 'waiting_gen') {
+    if (snapshot.value.config.waitForSubagents !== false && s.runningSubagentsCount > 0) {
+      return `等子任务 (${s.runningSubagentsCount})`;
+    }
+    return `Goal ${s.currentRound}/${maxRoundsText.value}${todoSuffix}`;
+  }
   if (s.status === 'cooldown') return `Goal ${s.currentRound} (${s.cooldownLeft}s)${todoSuffix}`;
   if (s.status === 'waiting_approval') return '待审批';
   if (s.status === 'waiting_quota') return '等额度';
+  if (s.status === 'pending_plan') return '待确认方案';
   if (s.status === 'pending_review') return `待验收${todoSuffix}`;
   if (s.status === 'paused') return `暂停 ${s.currentRound}${todoSuffix}`;
   if (s.status === 'completed') return `已完成${todoSuffix}`;
@@ -428,7 +443,33 @@ function levelColor(ratio: number | null): string {
 
 const showGoalPill = computed(() => {
   const s = currentSession.value;
-  return Boolean((s?.status && s.status !== 'idle') || s?.todoProgress);
+  return Boolean(s?.status && s.status !== 'idle');
+});
+
+const showTodoPill = computed(() => {
+  const s = currentSession.value;
+  return Boolean(snapshot.value.config.floatingTodoPill !== false && s?.todoProgress);
+});
+
+const todoAllDone = computed(() => {
+  const tp = currentSession.value?.todoProgress;
+  return Boolean(tp && tp.total > 0 && tp.done === tp.total);
+});
+
+const todoPillCirc = 2 * Math.PI * 5.2;
+const todoPillOffset = computed(() => {
+  const tp = currentSession.value?.todoProgress;
+  if (!tp || !tp.total) return todoPillCirc;
+  return todoPillCirc * (1 - tp.done / tp.total);
+});
+
+const currentTodoActiveText = computed(() => {
+  const tp = currentSession.value?.todoProgress;
+  if (!tp || todoAllDone.value) return '';
+  const target = tp.items.find((i) => !i.done && i.inProgress) || tp.items.find((i) => !i.done);
+  if (!target) return '';
+  const m = target.text.match(/^\[([^\]]{1,20})\]\s*(.+)$/);
+  return m ? `${m[1].trim()}: ${m[2].trim()}` : target.text;
 });
 
 const isGoalEnded = computed(() => {
@@ -468,6 +509,9 @@ const statusSummary = computed(() => {
   const s = currentSession.value;
   if (!s) return '等待页面连接…';
   if (s.status === 'waiting_gen') {
+    if (snapshot.value.config.waitForSubagents !== false && s.runningSubagentsCount > 0) {
+      return `检测到 ${s.runningSubagentsCount} 个子 Agent 仍在后台运行，等待全部完成后再继续…`;
+    }
     return `正在等待第 ${s.currentRound}/${maxRoundsText.value} 轮生成完成…`;
   }
   if (s.status === 'cooldown') {
@@ -590,6 +634,64 @@ function closeCard() {
         </button>
       </div>
 
+      <!-- Pill T: Independent Floating Todo Pill (Visible when checklist detected & enabled) -->
+      <div
+        v-if="showTodoPill && currentSession?.todoProgress"
+        class="gum-pill gum-pill-dot-only"
+        :class="{
+          'gum-dragging': isDragging,
+          'gum-pill-active': expanded && activeView === 'todo',
+        }"
+        :title="currentTodoActiveText ? `当前进行：${currentTodoActiveText}（点击展开清单）` : '点击展开独立任务清单，按住可拖动'"
+        @pointerdown="onPointerDown"
+        @pointermove="onPointerMove"
+        @pointerup="(e) => onPointerUp(e, 'todo')"
+      >
+        <svg viewBox="0 0 14 14" width="14" height="14" style="flex-shrink: 0" aria-hidden="true">
+          <circle
+            cx="7"
+            cy="7"
+            r="5.2"
+            fill="none"
+            stroke="var(--track)"
+            stroke-width="1.9"
+          />
+          <circle
+            cx="7"
+            cy="7"
+            r="5.2"
+            fill="none"
+            :stroke="todoAllDone ? 'var(--ok)' : 'var(--accent)'"
+            stroke-width="1.9"
+            stroke-linecap="round"
+            :stroke-dasharray="todoPillCirc"
+            :stroke-dashoffset="todoPillOffset"
+            transform="rotate(-90 7 7)"
+            style="transition: stroke-dashoffset 0.28s ease"
+          />
+          <path
+            v-if="todoAllDone"
+            d="M4.6 7.2 6.3 8.8 9.6 5.4"
+            fill="none"
+            stroke="var(--ok)"
+            stroke-width="1.6"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+        <span v-if="!currentTodoActiveText" class="gum-pill-label">Todo</span>
+        <span
+          class="gum-pill-val"
+          :style="{ color: todoAllDone ? 'var(--ok)' : 'var(--accent)' }"
+        >
+          {{ currentSession.todoProgress.done }}/{{ currentSession.todoProgress.total }}
+        </span>
+        <template v-if="currentTodoActiveText">
+          <span class="gum-sep" />
+          <span class="gum-todo-active-text">{{ currentTodoActiveText }}</span>
+        </template>
+      </div>
+
       <!-- Pill B: Dynamic Multi-Tab Pill (Only visible when >1 Gemini tabs open) -->
       <div
         v-if="sessionList.length > 1"
@@ -658,9 +760,50 @@ function closeCard() {
       </div>
     </div>
 
+    <!-- Standalone Floating Todo Card (Lightweight, focused checklist popover) -->
+    <div v-if="expanded && activeView === 'todo'" class="gum-card" style="width: 356px">
+      <div class="gum-card-head" style="margin-bottom: 10px">
+        <div class="gum-card-title-wrap">
+          <span class="gum-card-title">任务进度</span>
+          <span v-if="currentSession?.isTaskMode" class="gum-tier-badge">任务模式</span>
+        </div>
+        <div class="gum-footer-group">
+          <button
+            type="button"
+            class="text-action-btn"
+            style="font-size: 11px"
+            title="前往 Goal 控制台"
+            @click="activeView = 'goal'"
+          >
+            Goal ↗
+          </button>
+          <button
+            type="button"
+            class="gum-icon-btn"
+            style="font-size: 16px"
+            title="收起 (Esc)"
+            @click="closeCard"
+          >
+            ×
+          </button>
+        </div>
+      </div>
+
+      <TodoChecklist
+        v-if="currentSession?.todoProgress"
+        :progress="currentSession.todoProgress"
+        :active="isActiveSession"
+        :frameless="true"
+        max-list-height="380px"
+      />
+      <div v-else class="orch-hint" style="padding: 12px 0; text-align: center">
+        当前对话暂无可识别的任务清单
+      </div>
+    </div>
+
     <!-- Compact Dropdown Card (No Fullscreen Dimming, Dynamic Width by Tab) -->
     <div
-      v-if="expanded"
+      v-else-if="expanded"
       class="gum-card"
       :class="{
         'gum-card-approval': activeView === 'tools',
@@ -942,88 +1085,14 @@ function closeCard() {
       <!-- Tab 2: Goal Controls, Review, Config & Logs -->
       <template v-else-if="activeView === 'goal'">
         <!-- Real-Time Todo Progress Bar (Auto-extracted from model checklist) -->
-        <div
+        <TodoChecklist
           v-if="currentSession?.todoProgress"
-          style="
-            background: var(--surface-2);
-            border: 1px solid var(--border);
-            border-radius: 10px;
-            padding: 8px 10px;
-            margin-bottom: 8px;
-          "
-        >
-          <div
-            style="
-              display: flex;
-              align-items: center;
-              justify-content: space-between;
-              font-size: 11.5px;
-              font-weight: 600;
-              margin-bottom: 5px;
-              cursor: pointer;
-            "
-            @click="todoExpanded = !todoExpanded"
-          >
-            <span>任务进度 {{ todoExpanded ? '▴' : '▾' }}</span>
-            <span
-              :style="{
-                color:
-                  currentSession.todoProgress.done === currentSession.todoProgress.total
-                    ? 'var(--ok)'
-                    : 'var(--accent)',
-              }"
-            >
-              {{ currentSession.todoProgress.done }}/{{ currentSession.todoProgress.total }}
-              ({{
-                Math.round(
-                  (currentSession.todoProgress.done / currentSession.todoProgress.total) * 100
-                )
-              }}%)
-            </span>
-          </div>
-          <div class="gum-bar-track" style="margin-bottom: 0">
-            <div
-              class="gum-bar-fill"
-              :style="{
-                width: `${Math.round((currentSession.todoProgress.done / currentSession.todoProgress.total) * 100)}%`,
-                backgroundColor:
-                  currentSession.todoProgress.done === currentSession.todoProgress.total
-                    ? 'var(--ok)'
-                    : 'var(--accent)',
-              }"
-            />
-          </div>
-          <div
-            v-if="todoExpanded"
-            style="
-              display: flex;
-              flex-direction: column;
-              gap: 4px;
-              margin-top: 8px;
-              max-height: 140px;
-              overflow-y: auto;
-            "
-          >
-            <div
-              v-for="(item, idx) in currentSession.todoProgress.items"
-              :key="idx"
-              style="font-size: 11px; display: flex; gap: 5px; line-height: 1.35"
-              :style="{
-                color: item.done ? 'var(--muted)' : 'var(--text)',
-                textDecoration: item.done ? 'line-through' : 'none',
-              }"
-            >
-              <span
-                :style="{
-                  color: item.done ? 'var(--ok)' : item.inProgress ? 'var(--warn)' : 'var(--muted)',
-                }"
-              >
-                {{ item.done ? '✓' : item.inProgress ? '◐' : '○' }}
-              </span>
-              <span>{{ item.text }}</span>
-            </div>
-          </div>
-        </div>
+          :progress="currentSession.todoProgress"
+          :active="isActiveSession"
+          :collapsible="true"
+          :default-expanded="true"
+          max-list-height="220px"
+        />
 
         <div
           style="
@@ -1074,6 +1143,16 @@ function closeCard() {
               结束
             </button>
           </template>
+          <template v-else-if="currentSession.status === 'pending_plan' || currentSession.status === 'pending_review'">
+            <button
+              type="button"
+              class="btn btn-danger"
+              style="flex: 1"
+              @click="sendBg({ type: 'PANEL_STOP_GOAL', tabId: currentSession.tabId })"
+            >
+              放弃并结束 Goal
+            </button>
+          </template>
           <template v-else>
             <button
               type="button"
@@ -1090,6 +1169,15 @@ function closeCard() {
           v-if="currentSession"
           :session="currentSession"
           @set-steering="(text) => sendBg({ type: 'PANEL_SET_STEERING', tabId: currentSession!.tabId, text })"
+          @plan-decision="
+            (decision, feedback) =>
+              sendBg({
+                type: 'PANEL_PLAN_DECISION',
+                tabId: currentSession!.tabId,
+                decision,
+                feedback,
+              })
+          "
           @review-decision="
             (decision, feedback) =>
               sendBg({

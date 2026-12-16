@@ -6,6 +6,7 @@ import ReviewPanel from '../../components/ReviewPanel.vue';
 import TabOverview from '../../components/TabOverview.vue';
 import ConfigForm from '../../components/ConfigForm.vue';
 import LogViewer from '../../components/LogViewer.vue';
+import TodoChecklist from '../../components/TodoChecklist.vue';
 import {
   DEFAULT_CONFIG,
   type AgentConfig,
@@ -85,6 +86,9 @@ const statusSummary = computed(() => {
   const s = currentSession.value;
   if (!s) return '请先打开任意 https://gemini.google.com/ 页面';
   if (s.status === 'waiting_gen') {
+    if (snapshot.value.config.waitForSubagents !== false && s.runningSubagentsCount > 0) {
+      return `检测到 ${s.runningSubagentsCount} 个子 Agent 仍在后台运行，等待全部完成后再继续…`;
+    }
     return `正在等待第 ${s.currentRound}/${maxRoundsText.value} 轮生成完成…`;
   }
   if (s.status === 'cooldown') {
@@ -274,81 +278,14 @@ async function onDiscoverMcps() {
       </div>
 
       <!-- Real-Time Todo Progress Bar (Auto-extracted from model checklist) -->
-      <div
+      <TodoChecklist
         v-if="currentSession?.todoProgress"
-        style="
-          background: var(--surface-2);
-          border-radius: 8px;
-          padding: 8px 10px;
-          margin-bottom: 10px;
-        "
-      >
-        <div
-          style="
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            font-size: 11.5px;
-            font-weight: 600;
-            margin-bottom: 5px;
-          "
-        >
-          <span>任务进度</span>
-          <span
-            :style="{
-              color:
-                currentSession.todoProgress.done === currentSession.todoProgress.total
-                  ? 'var(--ok)'
-                  : 'var(--accent)',
-            }"
-          >
-            {{ currentSession.todoProgress.done }}/{{ currentSession.todoProgress.total }}
-            ({{
-              Math.round(
-                (currentSession.todoProgress.done / currentSession.todoProgress.total) * 100
-              )
-            }}%)
-          </span>
-        </div>
-        <div
-          style="
-            height: 5px;
-            border-radius: 99px;
-            background: var(--border);
-            overflow: hidden;
-            margin-bottom: 6px;
-          "
-        >
-          <div
-            :style="{
-              width: `${Math.round((currentSession.todoProgress.done / currentSession.todoProgress.total) * 100)}%`,
-              height: '100%',
-              borderRadius: '99px',
-              background:
-                currentSession.todoProgress.done === currentSession.todoProgress.total
-                  ? 'var(--ok)'
-                  : 'var(--accent)',
-              transition: 'width 0.25s ease',
-            }"
-          />
-        </div>
-        <div style="display: flex; flex-direction: column; gap: 3px; max-height: 120px; overflow-y: auto">
-          <div
-            v-for="(item, idx) in currentSession.todoProgress.items"
-            :key="idx"
-            style="font-size: 11px; display: flex; gap: 5px; line-height: 1.35"
-            :style="{
-              color: item.done ? 'var(--muted)' : 'var(--text)',
-              textDecoration: item.done ? 'line-through' : 'none',
-            }"
-          >
-            <span :style="{ color: item.done ? 'var(--ok)' : item.inProgress ? 'var(--warn)' : 'var(--muted)' }">
-              {{ item.done ? '✓' : item.inProgress ? '◐' : '○' }}
-            </span>
-            <span>{{ item.text }}</span>
-          </div>
-        </div>
-      </div>
+        :progress="currentSession.todoProgress"
+        :active="isActiveSession"
+        :collapsible="true"
+        :default-expanded="true"
+        max-list-height="240px"
+      />
 
       <div
         style="
@@ -397,6 +334,16 @@ async function onDiscoverMcps() {
           </button>
         </template>
 
+        <template v-else-if="currentSession.status === 'pending_plan' || currentSession.status === 'pending_review'">
+          <button
+            class="btn btn-danger"
+            style="flex: 1"
+            @click="sendBg({ type: 'PANEL_STOP_GOAL', tabId: currentSession.tabId })"
+          >
+            放弃并结束 Goal
+          </button>
+        </template>
+
         <template v-else>
           <button
             class="btn btn-primary"
@@ -414,6 +361,15 @@ async function onDiscoverMcps() {
       v-if="currentSession"
       :session="currentSession"
       @set-steering="(text) => sendBg({ type: 'PANEL_SET_STEERING', tabId: currentSession!.tabId, text })"
+      @plan-decision="
+        (decision, feedback) =>
+          sendBg({
+            type: 'PANEL_PLAN_DECISION',
+            tabId: currentSession!.tabId,
+            decision,
+            feedback,
+          })
+      "
       @review-decision="
         (decision, feedback) =>
           sendBg({

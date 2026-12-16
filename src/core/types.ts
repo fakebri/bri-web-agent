@@ -4,12 +4,72 @@ export type AgentStatus =
   | 'cooldown'
   | 'waiting_approval'
   | 'waiting_quota'
+  | 'pending_plan'
   | 'pending_review'
   | 'paused'
   | 'completed'
   | 'stopped';
 
 export type ApprovalMode = 'auto_whitelist' | 'auto_safe' | 'manual_all';
+
+export type OrchestratorMode = 'free' | 'template_pool' | 'pinned';
+
+export type PinnedAgentRule = 'restrict' | 'require';
+
+export type SubagentAccess = 'readonly' | 'readwrite';
+
+export interface SubagentTemplate {
+  id: string;
+  name: string;
+  role: string;
+  access: SubagentAccess;
+  whenToUse: string;
+  promptSpec: string;
+  builtin?: boolean;
+}
+
+export const DEFAULT_SUBAGENT_TEMPLATES: SubagentTemplate[] = [
+  {
+    id: 'researcher',
+    name: '调研员',
+    role: 'Codebase Researcher',
+    access: 'readonly',
+    whenToUse: '只读检索代码结构、依赖关系、调用链、配置或文档',
+    promptSpec:
+      '只读模式，严禁修改任何文件或执行写入命令。定位关键文件路径、符号定义与调用链，输出带精确路径与行号的简洁结论及潜在风险。',
+    builtin: true,
+  },
+  {
+    id: 'coder',
+    name: '实现工程师',
+    role: 'Feature Coder',
+    access: 'readwrite',
+    whenToUse: '按明确方案编写、修改或重构具体模块的代码',
+    promptSpec:
+      '仅修改主 Agent 明确分配的文件或模块边界，严禁越界改动其他子 Agent 负责的文件。保持改动最小、类型完整，完成后简述改动文件与自查结果。',
+    builtin: true,
+  },
+  {
+    id: 'tester',
+    name: '测试验证员',
+    role: 'Test Runner',
+    access: 'readonly',
+    whenToUse: '运行构建、typecheck、lint 或单元测试验证改动效果',
+    promptSpec:
+      '只运行验证或测试命令并如实贴出关键输出与失败根因，严禁擅自修改业务源码。若发现报错，给出精确文件位置与复现命令。',
+    builtin: true,
+  },
+  {
+    id: 'reviewer',
+    name: '代码审查员',
+    role: 'Code Reviewer',
+    access: 'readonly',
+    whenToUse: '独立核查边界条件、并发/状态 Bug、回归风险与需求遗漏',
+    promptSpec:
+      '只读挑刺评审视角，重点检查边界条件、类型安全、回归风险与需求遗漏。逐条列出问题级别、文件位置及修复建议，不直接改代码。',
+    builtin: true,
+  },
+];
 
 export interface AgentConfig {
   taskModeOnly: boolean;
@@ -32,6 +92,11 @@ export interface AgentConfig {
   requireHumanReviewOnDone: boolean;
   planFirstMode: boolean;
   orchestratorParallelMode: boolean;
+  waitForSubagents: boolean;
+  orchestratorMode: OrchestratorMode;
+  orchestratorPinnedRule: PinnedAgentRule;
+  orchestratorPinnedIds: string[];
+  subagentTemplates: SubagentTemplate[];
   stepEveryNRounds: number; // 0 = disabled
   desktopNotify: boolean;
 
@@ -48,9 +113,11 @@ export interface AgentConfig {
 
   // Page Performance
   longChatPerfOpt: boolean;
+  floatingTodoPill: boolean;
 
   // Watchdog
   stallTimeoutSec: number; // e.g. 90
+  autoReloadOnStall: boolean; // Auto reload frozen/thinking-stuck tab when stall timeout hits
   autoRetryOnError: boolean;
   maxAutoRetries: number;
   loopSimilarityThreshold: number; // 0..1, e.g. 0.78
@@ -116,10 +183,12 @@ export interface TabSessionState {
   consecutiveLoopHits: number;
   recentResponses: string[];
   verificationTriggered: boolean;
+  planApproved: boolean;
   steeringQueue: string; // One-shot mid-flight steering prompt for next round
   pendingApproval: PendingApproval | null;
   sessionAllowList: string[]; // Tool names allowed for this session
   quotaWakeAt: number | null; // Epoch ms when quota alarm will wake
+  runningSubagentsCount: number;
   todoProgress: TodoProgress | null;
   contextTokens: number;
   contextTurns: number;
@@ -163,6 +232,7 @@ export interface DomObservation {
   url: string;
   isTaskMode: boolean;
   isGenerating: boolean;
+  runningSubagentsCount: number;
   latestResponseCount: number;
   latestResponseText: string;
   contextTokens: number;
@@ -224,6 +294,12 @@ export type PanelToBgMessage =
       denyFeedback?: string;
     }
   | {
+      type: 'PANEL_PLAN_DECISION';
+      tabId: number;
+      decision: 'approve' | 'revise';
+      feedback?: string;
+    }
+  | {
       type: 'PANEL_REVIEW_DECISION';
       tabId: number;
       decision: 'accept' | 'reject';
@@ -260,6 +336,11 @@ export const DEFAULT_CONFIG: AgentConfig = {
   requireHumanReviewOnDone: true,
   planFirstMode: false,
   orchestratorParallelMode: false,
+  waitForSubagents: true,
+  orchestratorMode: 'free',
+  orchestratorPinnedRule: 'restrict',
+  orchestratorPinnedIds: ['researcher', 'coder', 'tester'],
+  subagentTemplates: DEFAULT_SUBAGENT_TEMPLATES.map((t) => ({ ...t })),
   stepEveryNRounds: 0,
   desktopNotify: true,
 
@@ -303,8 +384,10 @@ export const DEFAULT_CONFIG: AgentConfig = {
   projectDocsScope: 'task_mode',
 
   longChatPerfOpt: true,
+  floatingTodoPill: true,
 
-  stallTimeoutSec: 90,
+  stallTimeoutSec: 300,
+  autoReloadOnStall: true,
   autoRetryOnError: true,
   maxAutoRetries: 2,
   loopSimilarityThreshold: 0.78,

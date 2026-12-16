@@ -18,6 +18,7 @@ import {
   checkQuotaGuard,
   createInitialSession,
   extractTodoProgress,
+  getPrimaryKeyword,
   isConversationPathCompatible,
   pushLog,
 } from '../core/state-machine';
@@ -63,6 +64,8 @@ export default defineBackground(() => {
   const sessions = new Map<number, TabSessionState>();
   const sendingLocks = new Set<number>();
   const lastAutoAllowedPrompt = new Map<number, { id: string; at: number }>();
+  const lastStallReloadAt = new Map<number, number>();
+  const pausedByPathSwitch = new Set<number>();
   const panelPorts = new Set<chrome.runtime.Port>();
   let activeTabId: number | null = null;
   let initialized = false;
@@ -580,13 +583,34 @@ export default defineBackground(() => {
     }
 
     if (!isRunning) {
-      broadcastSnapshot();
-      return;
+      // Auto-resume if user briefly switched to another chat/subagent and returned to the original conversation
+      if (
+        session.status === 'paused' &&
+        pausedByPathSwitch.has(tabId) &&
+        isConversationPathCompatible(session, obs.pathname)
+      ) {
+        pausedByPathSwitch.delete(tabId);
+        session.status = 'waiting_gen';
+        session.stopReason = '';
+        session.lastModelChangeAt = Date.now();
+        pushLog(session, '已切回原对话，Goal 自动恢复监控与续跑', 'ok');
+        broadcastSnapshot();
+        // Fall through to process current observation immediately
+      } else {
+        broadcastSnapshot();
+        return;
+      }
     }
 
-    // 1. Check conversation path lock
+    // 1. Check conversation path lock (prevent sending prompts into the wrong chat on the same tab)
     if (!isConversationPathCompatible(session, obs.pathname)) {
-      stopSession(session, 'paused', '检测到已切换至其他对话，Goal 已自动暂停', true);
+      pausedByPathSwitch.add(tabId);
+      stopSession(
+        session,
+        'paused',
+        '已切到其他对话，为防把续跑指令发错对话已暂挂（切回原对话自动恢复，或新开标签页看其他对话）',
+        false
+      );
       return;
     }
 
@@ -628,10 +652,18 @@ export default defineBackground(() => {
     }
 
     // 4. Waiting for model generation to finish
+    session.runningSubagentsCount = obs.runningSubagentsCount || 0;
+    const waitingSubagents = Boolean(config.waitForSubagents && session.runningSubagentsCount > 0);
     const snap = `${obs.latestResponseCount}:${obs.latestResponseText.slice(-200)}`;
     if (session.status === 'waiting_gen') {
-      if (obs.isGenerating) {
+      if (obs.isGenerating || waitingSubagents) {
         session.sawGeneratingInTurn = true;
+      }
+      if (waitingSubagents) {
+        // Keep stall watchdog fresh while background subagents are actively running
+        session.lastModelChangeAt = Date.now();
+        broadcastSnapshot();
+        return;
       }
       if (obs.latestResponseText !== session.lastModelText) {
         session.lastModelText = obs.latestResponseText;
@@ -645,13 +677,40 @@ export default defineBackground(() => {
       const elapsed = Date.now() - session.turnStartedAt;
       const stableMs = Date.now() - session.lastModelChangeAt;
 
-      // Stall watchdog: generating indicator stuck with zero text updates for stallTimeoutSec
-      const stallMs = Math.max(30, config.stallTimeoutSec || 90) * 1000;
-      if (obs.isGenerating && stableMs >= stallMs) {
+      // Stall watchdog: (1) thinking/generating stuck with zero text updates, OR (2) sent message with zero response/freeze
+      const stallMs = Math.max(30, config.stallTimeoutSec || 300) * 1000;
+      const isThinkingStall = obs.isGenerating && stableMs >= stallMs;
+      const isSilentFreeze = !obs.isGenerating && !session.sawGeneratingInTurn && elapsed >= stallMs;
+      if (isThinkingStall || isSilentFreeze) {
+        const stalledSec = Math.round((isThinkingStall ? stableMs : elapsed) / 1000);
+        const reason = isThinkingStall ? '卡思考/生成假死' : '发送后页面无响应';
+        const maxReloads = Math.max(1, config.maxAutoRetries || 2);
+        const lastReload = lastStallReloadAt.get(tabId) || 0;
+        if (
+          config.autoReloadOnStall !== false &&
+          session.consecutiveRetries < maxReloads &&
+          Date.now() - lastReload >= 15_000
+        ) {
+          session.consecutiveRetries += 1;
+          session.turnStartedAt = Date.now();
+          session.lastModelChangeAt = Date.now();
+          session.sawGeneratingInTurn = false;
+          lastStallReloadAt.set(tabId, Date.now());
+          pushLog(
+            session,
+            `看门狗捕获「${reason}」（已持续 ${stalledSec}s），自动刷新页面恢复 (${session.consecutiveRetries}/${maxReloads})…`,
+            'warn'
+          );
+          broadcastSnapshot();
+          try {
+            await chrome.tabs.reload(tabId);
+          } catch {}
+          return;
+        }
         stopSession(
           session,
           'paused',
-          `看门狗告警：生成状态已持续 ${Math.round(stableMs / 1000)} 秒无新输出（疑似假死），已暂停等人工查看`,
+          `看门狗告警：${reason}已持续 ${stalledSec} 秒无新输出，已暂停等人工查看`,
           true
         );
         return;
@@ -696,8 +755,25 @@ export default defineBackground(() => {
           pushLog(session, '模型未输出最终验收词，继续推进修复与验证', 'warn');
         }
 
-        // 4b. Check stop keyword
-        const matchedKw = checkKeywordMatch(latestText, config.stopKeywords, config);
+        // 4a-plan. Plan-First Gate: check [PLAN_READY] BEFORE stopKeywords so mentioning [GOAL_DONE] inside a plan never triggers completion/verification
+        if (config.planPauseKeyword.trim() && !session.planApproved) {
+          const planMatch = checkKeywordMatch(latestText, config.planPauseKeyword, config);
+          if (planMatch) {
+            stopSession(
+              session,
+              'pending_plan',
+              `第 ${session.currentRound} 轮方案已就绪（命中 ${planMatch}），请在浮窗/侧边栏点击「确认方案，开始执行」或提出修改意见`,
+              true
+            );
+            return;
+          }
+        }
+
+        // 4b. Check stop keyword (skipped while still awaiting plan approval in planFirstMode)
+        const inUnapprovedPlanPhase = config.planFirstMode && !session.planApproved;
+        const matchedKw = inUnapprovedPlanPhase
+          ? null
+          : checkKeywordMatch(latestText, config.stopKeywords, config);
         if (matchedKw) {
           if (config.verificationGate && !session.verificationTriggered) {
             session.verificationTriggered = true;
@@ -729,14 +805,15 @@ export default defineBackground(() => {
           return;
         }
 
-        // 4c. Check [PLAN_READY] pause point for human review
-        if (config.planPauseKeyword.trim()) {
+        // 4c. Check [PLAN_READY] pause point even outside planFirstMode (e.g. user manually wrote [PLAN_READY] in prompt)
+        if (config.planPauseKeyword.trim() && session.planApproved) {
           const planMatch = checkKeywordMatch(latestText, config.planPauseKeyword, config);
           if (planMatch) {
+            session.planApproved = false;
             stopSession(
               session,
-              'paused',
-              `第 ${session.currentRound} 轮命中计划停顿词「${planMatch}」，请 Review 方案后点击继续或附纠偏指令`,
+              'pending_plan',
+              `第 ${session.currentRound} 轮命中计划停顿词「${planMatch}」，请确认方案后开始执行或提出修改意见`,
               true
             );
             return;
@@ -823,10 +900,11 @@ export default defineBackground(() => {
 
     // 5. Cooldown countdown
     if (session.status === 'cooldown') {
-      if (obs.isGenerating) {
+      if (obs.isGenerating || waitingSubagents) {
         session.status = 'waiting_gen';
         session.sawGeneratingInTurn = true;
         session.cooldownLeft = 0;
+        session.lastModelChangeAt = Date.now();
         broadcastSnapshot();
         return;
       }
@@ -889,6 +967,7 @@ export default defineBackground(() => {
     session.consecutiveLoopHits = 0;
     session.recentResponses = [];
     session.verificationTriggered = false;
+    session.planApproved = !config.planFirstMode;
     session.pendingApproval = null;
     session.quotaWakeAt = null;
     session.lockedPath = obs.pathname;
@@ -1108,6 +1187,32 @@ export default defineBackground(() => {
           sendResponse({ ok: true });
           return;
         }
+        if (msg.type === 'PANEL_PLAN_DECISION') {
+          const s = sessions.get(msg.tabId);
+          if (!s) {
+            sendResponse({ ok: false });
+            return;
+          }
+          const fb = (msg.feedback || '').trim();
+          if (msg.decision === 'approve') {
+            s.planApproved = true;
+            const doneKw = getPrimaryKeyword(config);
+            s.steeringQueue = fb
+              ? `【方案已确认，开始执行】请严格按上述已确认的方案开始落地执行，并补充遵守以下要求：${fb}。全部完成并验证无误后，再在回复末尾输出 ${doneKw}。`
+              : `【方案已确认，开始执行】请严格按上述已确认的方案与待办清单开始落地执行；全部完成并验证无误后，再在回复末尾输出 ${doneKw}。`;
+            pushLog(s, fb ? `方案已确认（含补充要求），开始执行` : '方案已确认，开始正式执行', 'ok');
+            await resumeGoalForTab(msg.tabId);
+          } else {
+            s.planApproved = false;
+            const planKw = (config.planPauseKeyword || '[PLAN_READY]').trim() || '[PLAN_READY]';
+            const reviseText = fb || '请补充更具体的修改细节、涉及文件与风险点。';
+            s.steeringQueue = `【方案修改意见（本轮仍仅调整方案，暂勿修改代码）】${reviseText}。请更新实施方案与 \`- [ ]\` 待办清单，并在末尾再次输出 ${planKw} 等待确认。`;
+            pushLog(s, '已发送方案修改意见，等待模型重新出方案', 'warn');
+            await resumeGoalForTab(msg.tabId);
+          }
+          sendResponse({ ok: true });
+          return;
+        }
         if (msg.type === 'PANEL_REVIEW_DECISION') {
           const s = sessions.get(msg.tabId);
           if (!s) {
@@ -1234,6 +1339,10 @@ export default defineBackground(() => {
   });
 
   chrome.tabs.onRemoved.addListener((tabId) => {
+    lastStallReloadAt.delete(tabId);
+    lastAutoAllowedPrompt.delete(tabId);
+    pausedByPathSwitch.delete(tabId);
+    sendingLocks.delete(tabId);
     if (sessions.delete(tabId)) {
       chrome.alarms.clear(`${ALARM_QUOTA_WAKE_PREFIX}${tabId}`).catch(() => {});
       if (activeTabId === tabId) {
@@ -1254,11 +1363,38 @@ export default defineBackground(() => {
     }
 
     if (alarm.name === ALARM_TICK) {
+      const stallMs = Math.max(30, config.stallTimeoutSec || 300) * 1000;
+      const maxReloads = Math.max(1, config.maxAutoRetries || 2);
       for (const s of sessions.values()) {
         if (s.status === 'waiting_gen' || s.status === 'cooldown' || s.status === 'waiting_approval') {
           const obs = await sendTabCommand<DomObservation>(s.tabId, { type: 'CMD_GET_OBS' });
           if (obs) {
             await processObservation(s.tabId, obs);
+          } else if (
+            s.status === 'waiting_gen' &&
+            config.autoReloadOnStall !== false &&
+            Date.now() - s.lastModelChangeAt >= stallMs &&
+            Date.now() - (lastStallReloadAt.get(s.tabId) || 0) >= 15_000
+          ) {
+            // Content script completely unresponsive (frozen page) — reload tab to recover
+            if (s.consecutiveRetries < maxReloads) {
+              s.consecutiveRetries += 1;
+              s.turnStartedAt = Date.now();
+              s.lastModelChangeAt = Date.now();
+              s.sawGeneratingInTurn = false;
+              lastStallReloadAt.set(s.tabId, Date.now());
+              pushLog(
+                s,
+                `看门狗检测到页面彻底失联/卡死，自动刷新标签页恢复 (${s.consecutiveRetries}/${maxReloads})…`,
+                'warn'
+              );
+              broadcastSnapshot();
+              try {
+                await chrome.tabs.reload(s.tabId);
+              } catch {}
+            } else {
+              stopSession(s, 'paused', '看门狗告警：页面持续失联/卡死且自动刷新未恢复，已暂停', true);
+            }
           }
         }
       }

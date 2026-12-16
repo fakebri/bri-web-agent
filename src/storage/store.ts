@@ -1,4 +1,10 @@
-import { AgentConfig, DEFAULT_CONFIG, ThinkingPref, UsageData } from '../core/types';
+import {
+  AgentConfig,
+  DEFAULT_CONFIG,
+  DEFAULT_SUBAGENT_TEMPLATES,
+  ThinkingPref,
+  UsageData,
+} from '../core/types';
 
 const KEY_CONFIG = 'gwa_config_v1';
 const KEY_USAGE_CACHE = 'gwa_usage_cache_v1';
@@ -17,6 +23,21 @@ export async function loadConfig(): Promise<AgentConfig> {
   const merged = Object.assign({}, DEFAULT_CONFIG, res[KEY_CONFIG] || {});
   if (merged.verificationPrompt === LEGACY_VERIFICATION_PROMPT) {
     merged.verificationPrompt = DEFAULT_CONFIG.verificationPrompt;
+  }
+  if (merged.stallTimeoutSec === 90) {
+    merged.stallTimeoutSec = DEFAULT_CONFIG.stallTimeoutSec;
+  }
+  if (!Array.isArray(merged.subagentTemplates) || merged.subagentTemplates.length === 0) {
+    merged.subagentTemplates = DEFAULT_SUBAGENT_TEMPLATES.map((t) => ({ ...t }));
+  }
+  if (!Array.isArray(merged.orchestratorPinnedIds)) {
+    merged.orchestratorPinnedIds = [...DEFAULT_CONFIG.orchestratorPinnedIds];
+  }
+  if (!['free', 'template_pool', 'pinned'].includes(merged.orchestratorMode)) {
+    merged.orchestratorMode = 'free';
+  }
+  if (!['restrict', 'require'].includes(merged.orchestratorPinnedRule)) {
+    merged.orchestratorPinnedRule = 'restrict';
   }
   return merged;
 }

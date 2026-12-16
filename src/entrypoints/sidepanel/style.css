@@ -495,3 +495,419 @@ select {
   flex-wrap: wrap;
   gap: 6px;
 }
+
+/* Orchestrator Sub-Panel & Subagent Template Manager */
+.orch-subpanel {
+  padding: 8px 12px 11px;
+  border-top: 1px dashed var(--hairline);
+  background: rgba(255, 255, 255, 0.018);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.orch-hint {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.orch-bar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.orch-rule-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.orch-rule-seg {
+  width: 152px;
+  flex-shrink: 0;
+}
+
+.orch-access-tag {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+}
+
+.orch-access-tag.rw {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.orch-access-tag.ro {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+
+.orch-tpl-manager {
+  border-top: 1px solid var(--hairline);
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.orch-tpl-item {
+  border: 1px solid var(--hairline);
+  border-radius: 9px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.orch-tpl-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6.5px 9px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.orch-tpl-head:hover {
+  background: var(--surface-2);
+}
+
+.orch-tpl-body {
+  padding: 8px 9px 9px;
+  border-top: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.orch-tpl-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+/* Voice Input Overlay Button inside Textarea */
+.textarea-voice-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.textarea-voice-wrap .textarea {
+  padding-right: 34px;
+}
+
+.voice-mic-btn {
+  position: absolute;
+  right: 6px;
+  top: 6px;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px solid var(--hairline);
+  background: var(--surface-2);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.12s ease;
+}
+
+.voice-mic-btn:hover {
+  color: var(--text);
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+
+.voice-mic-btn:active {
+  transform: scale(0.93);
+}
+
+.voice-mic-btn.listening {
+  color: var(--danger);
+  border-color: rgba(242, 139, 130, 0.55);
+  background: var(--danger-bg);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.voice-mic-err {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--danger);
+  line-height: 1.35;
+}
+
+/* Redesigned Todo Checklist Card */
+.todo-box {
+  background: var(--surface-2);
+  border: 1px solid var(--hairline);
+  border-radius: 11px;
+  padding: 10px 11px;
+  margin-bottom: 10px;
+}
+
+.todo-box.todo-frameless {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  margin-bottom: 0;
+}
+
+.todo-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 7px;
+}
+
+.todo-head.clickable {
+  cursor: pointer;
+  user-select: none;
+}
+
+.todo-head-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.todo-ring {
+  flex-shrink: 0;
+  display: block;
+}
+
+.todo-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.todo-state-pill {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1.5px 6px;
+  border-radius: 999px;
+  line-height: 1.3;
+}
+
+.todo-state-pill.done {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+
+.todo-state-pill.active {
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.todo-head-right {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.todo-fraction {
+  font-size: 12.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.todo-slash {
+  opacity: 0.55;
+  margin: 0 1px;
+}
+
+.todo-pct {
+  font-size: 10.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.todo-caret {
+  font-size: 11px;
+  color: var(--muted);
+  margin-left: 1px;
+}
+
+.todo-bar-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--track, rgba(255, 255, 255, 0.1));
+  overflow: hidden;
+}
+
+.todo-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.3s cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.todo-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 8px;
+  overflow-y: auto;
+  padding-right: 3px;
+}
+
+.todo-list::-webkit-scrollbar {
+  width: 4px;
+}
+
+.todo-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.todo-list::-webkit-scrollbar-thumb {
+  background: var(--track, rgba(255, 255, 255, 0.14));
+  border-radius: 999px;
+}
+
+.todo-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 7px;
+  border-radius: 8px;
+  background: transparent;
+  border: 1px solid transparent;
+  transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+}
+
+.todo-row + .todo-row:not(.is-doing) {
+  border-top-color: var(--hairline);
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+.todo-row:hover {
+  background: var(--surface);
+}
+
+.todo-row.is-doing {
+  background: var(--accent-bg);
+  border-color: rgba(138, 180, 248, 0.34);
+  border-radius: 8px;
+  margin: 2px 0;
+}
+
+.todo-row.is-done {
+  opacity: 0.72;
+}
+
+.todo-check {
+  flex-shrink: 0;
+  margin-top: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.todo-row-content {
+  display: block;
+  min-width: 0;
+  flex: 1;
+  font-size: 11.5px;
+  line-height: 1.48;
+  word-break: break-word;
+}
+
+.todo-role-badge {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: 1px;
+  margin-right: 6px;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0.5px 6px;
+  border-radius: 5px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.todo-row.is-done .todo-role-badge {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+
+.todo-row-text {
+  font-size: 11.5px;
+  line-height: 1.48;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.todo-dot-pulse {
+  transform-origin: center;
+  animation: pulse 1.3s ease-in-out infinite;
+}
+
+/* Quick Token Insert Bar on Initial Goal Prompt */
+.goal-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 5px;
+  flex-wrap: wrap;
+}
+
+.goal-label-row .label {
+  margin-bottom: 0;
+}
+
+.quick-token-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.quick-token-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--hairline);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  line-height: 1.35;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.1s ease;
+}
+
+.quick-token-btn:hover {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.quick-token-btn:active {
+  transform: scale(0.95);
+}
+
+.quick-token-btn.inserted {
+  border-color: rgba(129, 201, 149, 0.35);
+  background: var(--ok-bg);
+  color: var(--ok);
+}

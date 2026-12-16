@@ -30,6 +30,7 @@ const STATUS_META: Record<AgentStatus, { text: string; cls: string }> = {
   cooldown: { text: '冷却中', cls: 'badge-warn' },
   waiting_approval: { text: '待审批', cls: 'badge-danger' },
   waiting_quota: { text: '等额度', cls: 'badge-warn' },
+  pending_plan: { text: '待确认方案', cls: 'badge-warn' },
   pending_review: { text: '待验收', cls: 'badge-accent' },
   paused: { text: '已暂停', cls: 'badge-warn' },
   completed: { text: '已完成', cls: 'badge-accent' },

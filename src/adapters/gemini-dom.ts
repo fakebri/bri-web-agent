@@ -995,9 +995,62 @@ function estimateConversationContext(latestCount: number, latestLen: number): {
   return cachedCtxRes;
 }
 
+const SUBAGENT_RUNNING_STATUS_RE =
+  /^(运行中|执行中|进行中|处理中|思考中|排队中|等待中|正在运行|正在执行|Running|In progress|Working|Active|Queued|Pending|Thinking|Waiting)$/i;
+
+export function detectRunningSubagents(): number {
+  const root = document.querySelector(SELECTORS.chatRoot) || document.body;
+  if (!root) return 0;
+
+  const cardSelector = SELECTORS.subagentCards.join(', ');
+  const spinnerSelector = SELECTORS.subagentSpinners.join(', ');
+  const candidates = Array.from(root.querySelectorAll<HTMLElement>(cardSelector));
+  if (candidates.length === 0) return 0;
+
+  const counted: HTMLElement[] = [];
+
+  for (const card of candidates) {
+    if (!isVisible(card)) continue;
+    // Skip nested sub-elements if an outer card was already counted
+    if (counted.some((outer) => outer.contains(card))) continue;
+
+    // 1. Visible spinner / progress indicator inside the task/subagent card
+    let active = false;
+    const spinners = card.querySelectorAll(spinnerSelector);
+    for (const sp of spinners) {
+      if (isVisible(sp)) {
+        active = true;
+        break;
+      }
+    }
+
+    // 2. Explicit short status chip/label inside the card (avoid matching long body text)
+    if (!active) {
+      const statusNodes = card.querySelectorAll<HTMLElement>(
+        '[class*="status"], [class*="badge"], [class*="state"], [class*="chip"], [class*="subtitle"], [class*="meta"], span, mat-chip'
+      );
+      for (const node of statusNodes) {
+        if (!isVisible(node) || node.children.length > 2) continue;
+        const txt = (node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim();
+        if (txt && txt.length <= 28 && SUBAGENT_RUNNING_STATUS_RE.test(txt)) {
+          active = true;
+          break;
+        }
+      }
+    }
+
+    if (active) {
+      counted.push(card);
+    }
+  }
+
+  return counted.length;
+}
+
 export function collectDomObservation(): DomObservation {
   const latest = getLatestModelResponseInfo();
   const generating = isGenerating();
+  const runningSubagentsCount = detectRunningSubagents();
   sampleDomTpsFallback(generating, latest.text);
   const err = detectErrorBanner();
   const approval = findActiveApprovalCard();
@@ -1009,6 +1062,7 @@ export function collectDomObservation(): DomObservation {
     url: location.href,
     isTaskMode: isInTaskMode(),
     isGenerating: generating,
+    runningSubagentsCount,
     latestResponseCount: latest.count,
     latestResponseText: latest.text,
     contextTokens: ctx.tokens,

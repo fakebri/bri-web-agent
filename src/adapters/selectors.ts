@@ -51,6 +51,30 @@ export const SELECTORS = {
     '.response-container-header .loading',
   ],
 
+  // Subagent / background task cards in Gemini Task Mode
+  subagentCards: [
+    'remy-task-card',
+    '[class*="subagent"]',
+    '[class*="sub-agent"]',
+    '[class*="background-task"]',
+    '[class*="task-card"]',
+    '[class*="agent-card"]',
+    '[class*="goal-status"]',
+  ],
+
+  subagentSpinners: [
+    'mat-progress-spinner',
+    'mat-spinner',
+    'mat-progress-bar',
+    '[role="progressbar"]',
+    '[aria-busy="true"]',
+    '.spinner',
+    '.loading',
+    '.in-progress',
+    '[class*="spinner"]',
+    '[class*="loading-indicator"]',
+  ],
+
   modelResponseNodes:
     'model-response, .model-response-container, .final-response-body, remy-task-card, message-content, .response-content, .markdown',
 

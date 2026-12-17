@@ -1805,5 +1805,37 @@ export default defineBackground(() => {
     } catch {}
   });
 
+  // Global keyboard shortcuts (configurable at edge://extensions/shortcuts or chrome://extensions/shortcuts)
+  chrome.commands?.onCommand?.addListener((command) => {
+    void initOnce()
+      .then(async () => {
+        if (command === 'stop-all-goals') {
+          await panelHandlers.PANEL_STOP_ALL({ type: 'PANEL_STOP_ALL' });
+          return;
+        }
+        let targetTabId = activeTabId;
+        if (targetTabId === null) {
+          try {
+            const [tab] = await chrome.tabs.query({
+              active: true,
+              currentWindow: true,
+              url: 'https://gemini.google.com/*',
+            });
+            if (typeof tab?.id === 'number') targetTabId = tab.id;
+          } catch {}
+        }
+        if (targetTabId === null) return;
+        const tabId = targetTabId;
+        if (command === 'pause-goal') {
+          await panelHandlers.PANEL_PAUSE_GOAL({ type: 'PANEL_PAUSE_GOAL', tabId });
+        } else if (command === 'resume-goal') {
+          await runTabTask(tabId, () =>
+            panelHandlers.PANEL_RESUME_GOAL({ type: 'PANEL_RESUME_GOAL', tabId })
+          );
+        }
+      })
+      .catch(() => {});
+  });
+
   initOnce();
 });

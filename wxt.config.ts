@@ -17,6 +17,20 @@ export default defineConfig({
       action: {
         default_title: '打开 Gemini Web Agent 侧边栏',
       },
+      commands: {
+        'pause-goal': {
+          suggested_key: { default: 'Alt+Shift+P' },
+          description: '暂停当前 Gemini 标签页的 Goal',
+        },
+        'resume-goal': {
+          suggested_key: { default: 'Alt+Shift+R' },
+          description: '继续当前 Gemini 标签页的 Goal',
+        },
+        'stop-all-goals': {
+          suggested_key: { default: 'Alt+Shift+S' },
+          description: '全局急停：停止所有未结束的 Goal',
+        },
+      },
       ...(isFirefox
         ? {
             sidebar_action: {

@@ -64,6 +64,7 @@ import {
 const ALARM_TICK = 'gwa_tick_fallback';
 const ALARM_USAGE = 'gwa_usage_refresh';
 const ALARM_QUOTA_WAKE_PREFIX = 'gwa_quota_wake_';
+const NOTIFY_APPROVAL_PREFIX = 'gwa-approval:';
 
 export default defineBackground(() => {
   let config: AgentConfig = { ...DEFAULT_CONFIG };
@@ -227,20 +228,39 @@ export default defineBackground(() => {
     hub.schedule();
   }
 
-  function notifyUser(title: string, message: string) {
+  const NOTIFY_ICON_URL =
+    'data:image/svg+xml;base64,' +
+    btoa(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#1a73e8"/><circle cx="32" cy="32" r="14" fill="#ffffff"/></svg>'
+    );
+
+  function notifyUser(
+    title: string,
+    message: string,
+    opts?: { id?: string; buttons?: chrome.notifications.ButtonOptions[] }
+  ) {
     if (!config.desktopNotify) return;
+    const base: chrome.notifications.NotificationOptions<true> = {
+      type: 'basic',
+      iconUrl: NOTIFY_ICON_URL,
+      title,
+      message,
+    };
+    const createWith = (options: chrome.notifications.NotificationOptions<true>) => {
+      if (opts?.id) {
+        chrome.notifications.create(opts.id, options);
+      } else {
+        chrome.notifications.create(options);
+      }
+    };
     try {
-      chrome.notifications.create({
-        type: 'basic',
-        iconUrl:
-          'data:image/svg+xml;base64,' +
-          btoa(
-            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#1a73e8"/><circle cx="32" cy="32" r="14" fill="#ffffff"/></svg>'
-          ),
-        title,
-        message,
-      });
-    } catch {}
+      createWith(opts?.buttons?.length ? { ...base, buttons: opts.buttons } : base);
+    } catch {
+      // Fallback for browsers (e.g. Firefox) that reject notification `buttons`
+      try {
+        createWith(base);
+      } catch {}
+    }
   }
 
   function getOrCreateSession(tabId: number, url = '', title = ''): TabSessionState {
@@ -692,17 +712,18 @@ export default defineBackground(() => {
             riskLevel: evalRes.riskLevel === 'high' ? 'high' : 'unknown',
             detectedAt: Date.now(),
           };
+          const approvalNotifyOpts = {
+            id: `${NOTIFY_APPROVAL_PREFIX}${tabId}`,
+            buttons: [{ title: '放行一次' }, { title: '拒绝' }],
+          };
           if (isRunning) {
-            stopSession(
-              session,
-              'waiting_approval',
-              `工具「${prompt.toolName.slice(0, 36)}」触发审批拦截（${evalRes.matchedRule}），请在浮窗/侧边栏决策`,
-              true
-            );
+            const reason = `工具「${prompt.toolName.slice(0, 36)}」触发审批拦截（${evalRes.matchedRule}），请在浮窗/侧边栏决策`;
+            stopSession(session, 'waiting_approval', reason, false);
+            notifyUser('Gemini Agent 等待权限审批', reason, approvalNotifyOpts);
           } else {
             const msg = `全局风控拦截工具「${prompt.toolName.slice(0, 36)}」（${evalRes.matchedRule}），等待人工审批`;
             pushLog(session, msg, 'warn');
-            notifyUser('Gemini 工具待审批', msg);
+            notifyUser('Gemini 工具待审批', msg, approvalNotifyOpts);
             broadcastSnapshot();
           }
           return;
@@ -1748,6 +1769,40 @@ export default defineBackground(() => {
         }
       }).catch(() => {});
     }
+  });
+
+  // Quick-approval actions & click-to-focus on desktop notifications
+  chrome.notifications.onButtonClicked?.addListener((notificationId, buttonIndex) => {
+    if (!notificationId.startsWith(NOTIFY_APPROVAL_PREFIX)) return;
+    const tabId = Number(notificationId.slice(NOTIFY_APPROVAL_PREFIX.length));
+    if (!Number.isFinite(tabId)) return;
+    const decision = buttonIndex === 0 ? 'allow_once' : 'deny';
+    void initOnce()
+      .then(() =>
+        runTabTask(tabId, () =>
+          panelHandlers.PANEL_APPROVAL_DECISION({
+            type: 'PANEL_APPROVAL_DECISION',
+            tabId,
+            decision,
+          })
+        )
+      )
+      .catch(() => {});
+    try {
+      chrome.notifications.clear(notificationId);
+    } catch {}
+  });
+
+  chrome.notifications.onClicked?.addListener((notificationId) => {
+    if (!notificationId.startsWith(NOTIFY_APPROVAL_PREFIX)) return;
+    const tabId = Number(notificationId.slice(NOTIFY_APPROVAL_PREFIX.length));
+    if (!Number.isFinite(tabId)) return;
+    void initOnce()
+      .then(() => panelHandlers.PANEL_FOCUS_TAB({ type: 'PANEL_FOCUS_TAB', tabId }))
+      .catch(() => {});
+    try {
+      chrome.notifications.clear(notificationId);
+    } catch {}
   });
 
   initOnce();

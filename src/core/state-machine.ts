@@ -34,7 +34,8 @@ function parseTodoLine(rawLine: string): ParsedTodoLine | null {
   }
 
   // Unicode status bullets: ✅ ..., ☑ ..., ☐ ..., ⏳ ...
-  const uniMatch = line.match(/^(?:(?:[-*+•◦○]|\d+[.)])\s*)?([✅☑✔☐⬜⏳🔄])\s+(.+)$/);
+  // `u` flag: 🔄 is a surrogate pair; without it the character class splits the pair and never matches
+  const uniMatch = line.match(/^(?:(?:[-*+•◦○]|\d+[.)])\s*)?([✅☑✔☐⬜⏳🔄])\s+(.+)$/u);
   if (uniMatch) {
     const icon = uniMatch[1];
     const done = icon === '✅' || icon === '☑' || icon === '✔';

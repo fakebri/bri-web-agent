@@ -108,7 +108,7 @@ export default defineBackground(() => {
     const entries = Object.entries(stored);
     if (entries.length === 0) return;
 
-    let openTabIds = new Set<number>();
+    const openTabIds = new Set<number>();
     try {
       const allTabs = await chrome.tabs.query({});
       for (const t of allTabs) {
@@ -1132,7 +1132,7 @@ export default defineBackground(() => {
       };
       return { ok: true, report };
     },
-    PANEL_GET_SNAPSHOT: async (msg) => {
+    PANEL_GET_SNAPSHOT: async (_msg) => {
       return buildSnapshot();
     },
     PANEL_UPDATE_CONFIG: async (msg) => {
@@ -1159,7 +1159,7 @@ export default defineBackground(() => {
       if (s) stopSession(s, 'stopped', msg.reason || '用户已手动停止 Goal');
       return { ok: true };
     },
-    PANEL_STOP_ALL: async (msg) => {
+    PANEL_STOP_ALL: async (_msg) => {
       for (const s of sessions.values()) {
         if (isEmergencyStoppable(s.status)) {
           stopSession(s, 'stopped', '全局急停：已停止所有未结束的 Agent');
@@ -1287,7 +1287,7 @@ export default defineBackground(() => {
       }
       return { ok: true };
     },
-    PANEL_REFRESH_USAGE: async (msg) => {
+    PANEL_REFRESH_USAGE: async (_msg) => {
       await refreshUsageQuota();
       return { ok: true };
     },

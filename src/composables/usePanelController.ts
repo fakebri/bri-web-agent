@@ -263,6 +263,8 @@ export function usePanelController(options?: UsePanelControllerOptions) {
 
   onMounted(() => {
     unmounted = false;
+    document.addEventListener('compositionstart', onCompositionStart, true);
+    document.addEventListener('compositionend', onCompositionEnd, true);
     connectPort();
     sendBg<FullSnapshot>({ type: 'PANEL_GET_SNAPSHOT' }).then((res) => {
       if (res && res.config) applyRemoteSnapshot(res);
@@ -271,6 +273,8 @@ export function usePanelController(options?: UsePanelControllerOptions) {
 
   onUnmounted(() => {
     unmounted = true;
+    document.removeEventListener('compositionstart', onCompositionStart, true);
+    document.removeEventListener('compositionend', onCompositionEnd, true);
     flushPendingConfig();
     if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
     try {

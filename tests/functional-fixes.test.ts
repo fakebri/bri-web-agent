@@ -13,6 +13,7 @@ import {
 import {
   checkQuotaGuard,
   createInitialSession,
+  extractTodoProgress,
   isEmergencyStoppable,
   resolveSessionConfig,
   snapshotGoalSpec,
@@ -230,5 +231,18 @@ describe('emergency stop coverage', () => {
     for (const s of ['idle', 'completed', 'stopped'] as const) {
       assert.equal(isEmergencyStoppable(s), false, s);
     }
+  });
+});
+
+describe('todo extraction: surrogate-pair emoji', () => {
+  it('parses 🔄 in-progress items alongside ✅ completed items', () => {
+    const progress = extractTodoProgress('🔄 重写序列化\n✅ 调研存储层');
+    assert.ok(progress);
+    assert.equal(progress.total, 2);
+    assert.equal(progress.done, 1);
+    assert.equal(progress.items[0].inProgress, true);
+    assert.equal(progress.items[0].text, '重写序列化');
+    assert.equal(progress.items[1].done, true);
+    assert.equal(progress.items[1].text, '调研存储层');
   });
 });

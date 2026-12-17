@@ -7,6 +7,7 @@ import ConfigForm from '../../components/ConfigForm.vue';
 import LogViewer from '../../components/LogViewer.vue';
 import TodoChecklist from '../../components/TodoChecklist.vue';
 import HealthCheckCard from '../../components/HealthCheckCard.vue';
+import GoalQueueCard from '../../components/GoalQueueCard.vue';
 import {
   THINKING_OPTIONS,
   formatTokens,
@@ -285,6 +286,21 @@ const {
             decision,
             feedback,
           })
+      "
+    />
+
+    <!-- Goal Queue -->
+    <GoalQueueCard
+      :queue="snapshot.goalQueue"
+      :auto-run="snapshot.queueAutoRun"
+      :can-start="Boolean(currentSession)"
+      @add="(text) => sendBg({ type: 'PANEL_QUEUE_ADD', text })"
+      @remove="(id) => sendBg({ type: 'PANEL_QUEUE_REMOVE', id })"
+      @move="(id, dir) => sendBg({ type: 'PANEL_QUEUE_MOVE', id, dir })"
+      @set-auto-run="(enabled) => sendBg({ type: 'PANEL_QUEUE_SET_AUTORUN', enabled })"
+      @start-next="
+        () =>
+          currentSession && sendBg({ type: 'PANEL_QUEUE_START_NEXT', tabId: currentSession.tabId })
       "
     />
 

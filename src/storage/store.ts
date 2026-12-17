@@ -2,6 +2,7 @@ import {
   AgentConfig,
   DEFAULT_CONFIG,
   DEFAULT_SUBAGENT_TEMPLATES,
+  QueuedGoal,
   TabSessionState,
   ThinkingPref,
   UsageData,
@@ -15,6 +16,7 @@ const KEY_THINKING = 'gwa_thinking_pref_v1';
 const KEY_WIZ_PREFIX = 'gwa_wiz_prefix_v1';
 const KEY_RUNTIME_SESSIONS = 'gwa_runtime_sessions_v1';
 const KEY_AVAILABLE_MCPS = 'gwa_available_mcps_v1';
+const KEY_GOAL_QUEUE = 'gwa_goal_queue_v1';
 
 export const CURRENT_CONFIG_SCHEMA_VERSION = 3;
 export const DEFAULT_QUERY_SIGNATURE = '2/5lDNmBrHIZkSoin7wYb4bP/STTnKMgWgTsrorauoKeg=';
@@ -178,4 +180,26 @@ export async function loadWizPrefix(): Promise<string> {
 
 export async function saveWizPrefix(prefix: string): Promise<void> {
   await chrome.storage.local.set({ [KEY_WIZ_PREFIX]: prefix });
+}
+
+export async function loadGoalQueue(): Promise<{ items: QueuedGoal[]; autoRun: boolean }> {
+  try {
+    const res = await chrome.storage.local.get(KEY_GOAL_QUEUE);
+    const raw = res[KEY_GOAL_QUEUE] as { items?: unknown; autoRun?: unknown } | undefined;
+    const items = Array.isArray(raw?.items)
+      ? raw.items.filter(
+          (g): g is QueuedGoal =>
+            Boolean(g) &&
+            typeof (g as QueuedGoal).id === 'string' &&
+            typeof (g as QueuedGoal).text === 'string'
+        )
+      : [];
+    return { items, autoRun: Boolean(raw?.autoRun) };
+  } catch {
+    return { items: [], autoRun: false };
+  }
+}
+
+export async function saveGoalQueue(items: QueuedGoal[], autoRun: boolean): Promise<void> {
+  await chrome.storage.local.set({ [KEY_GOAL_QUEUE]: { items, autoRun } });
 }

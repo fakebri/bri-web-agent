@@ -41,6 +41,8 @@ function setup(nTabs = 3) {
     usage: { loading: false, error: null, data: null, intervalMs: 180_000 },
     thinking: null,
     availableMcps: [],
+    goalQueue: [],
+    queueAutoRun: false,
   };
   const hub = createSnapshotHub(
     () => globals,

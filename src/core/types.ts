@@ -309,12 +309,20 @@ export interface DomObservation {
   } | null;
 }
 
+export interface QueuedGoal {
+  id: string;
+  text: string;
+  createdAt: number;
+}
+
 export interface FullSnapshot {
   activeTabId: number | null;
   config: AgentConfig;
   usage: UsageState;
   thinking: ThinkingPref | null;
   availableMcps: string[];
+  goalQueue: QueuedGoal[];
+  queueAutoRun: boolean;
   sessions: Record<number, TabSessionState>;
 }
 
@@ -375,7 +383,12 @@ export type PanelToBgMessage =
   | { type: 'PANEL_REVOKE_SESSION_ALLOW'; tabId: number; rule: string }
   | { type: 'PANEL_DISCOVER_MCPS'; tabId?: number }
   | { type: 'PANEL_SET_THINKING'; pref: ThinkingPref | null }
-  | { type: 'PANEL_HEALTH_CHECK'; tabId: number };
+  | { type: 'PANEL_HEALTH_CHECK'; tabId: number }
+  | { type: 'PANEL_QUEUE_ADD'; text: string }
+  | { type: 'PANEL_QUEUE_REMOVE'; id: string }
+  | { type: 'PANEL_QUEUE_MOVE'; id: string; dir: -1 | 1 }
+  | { type: 'PANEL_QUEUE_SET_AUTORUN'; enabled: boolean }
+  | { type: 'PANEL_QUEUE_START_NEXT'; tabId: number };
 
 // ==================== Health check ====================
 

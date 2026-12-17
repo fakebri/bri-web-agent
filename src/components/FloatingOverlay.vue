@@ -7,6 +7,7 @@ import ConfigForm from './ConfigForm.vue';
 import LogViewer from './LogViewer.vue';
 import TodoChecklist from './TodoChecklist.vue';
 import HealthCheckCard from './HealthCheckCard.vue';
+import GoalQueueCard from './GoalQueueCard.vue';
 import {
   INTERVAL_OPTIONS,
   THINKING_OPTIONS,
@@ -1040,6 +1041,21 @@ function closeCard() {
                 decision,
                 feedback,
               })
+          "
+        />
+
+        <GoalQueueCard
+          :queue="snapshot.goalQueue"
+          :auto-run="snapshot.queueAutoRun"
+          :can-start="Boolean(currentSession)"
+          @add="(text) => sendBg({ type: 'PANEL_QUEUE_ADD', text })"
+          @remove="(id) => sendBg({ type: 'PANEL_QUEUE_REMOVE', id })"
+          @move="(id, dir) => sendBg({ type: 'PANEL_QUEUE_MOVE', id, dir })"
+          @set-auto-run="(enabled) => sendBg({ type: 'PANEL_QUEUE_SET_AUTORUN', enabled })"
+          @start-next="
+            () =>
+              currentSession &&
+              sendBg({ type: 'PANEL_QUEUE_START_NEXT', tabId: currentSession.tabId })
           "
         />
 

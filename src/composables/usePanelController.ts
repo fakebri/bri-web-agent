@@ -117,6 +117,8 @@ export function usePanelController(options?: UsePanelControllerOptions) {
     usage: { loading: false, error: null, data: null, intervalMs: 180_000 },
     thinking: null,
     availableMcps: [],
+    goalQueue: [],
+    queueAutoRun: false,
     sessions: {},
   });
 
@@ -174,6 +176,8 @@ export function usePanelController(options?: UsePanelControllerOptions) {
       if (g.usage) next.usage = g.usage;
       if ('thinking' in g) next.thinking = g.thinking ?? null;
       if (g.availableMcps) next.availableMcps = g.availableMcps;
+      if (g.goalQueue) next.goalQueue = g.goalQueue;
+      if ('queueAutoRun' in g) next.queueAutoRun = Boolean(g.queueAutoRun);
       if (g.config) next.config = mergeIncomingConfig(g.config);
     }
     if (patch.sessions) {

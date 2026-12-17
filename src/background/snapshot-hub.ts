@@ -1,6 +1,7 @@
 import type {
   AgentConfig,
   FullSnapshot,
+  QueuedGoal,
   TabSessionState,
   ThinkingPref,
   UsageState,
@@ -24,6 +25,8 @@ export interface HubGlobals {
   usage: UsageState;
   thinking: ThinkingPref | null;
   availableMcps: string[];
+  goalQueue: QueuedGoal[];
+  queueAutoRun: boolean;
 }
 
 export type GlobalsPatch = Partial<HubGlobals>;

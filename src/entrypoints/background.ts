@@ -8,6 +8,7 @@ import {
   HealthCheckItem,
   HealthReport,
   PanelToBgMessage,
+  QueuedGoal,
   TabSessionState,
   ThinkingPref,
   UsageState,
@@ -37,11 +38,13 @@ import {
   settleTurn,
 } from '../core/engine/goal-engine';
 import { createSerialQueue, secondsUntil } from '../core/serial-queue';
+import { enqueueGoal, moveGoal, popNextGoal, removeGoal } from '../core/goal-queue';
 import { createSnapshotHub } from '../background/snapshot-hub';
 import { createUsageService } from '../background/usage-service';
 import {
   loadAvailableMcps,
   loadConfig,
+  loadGoalQueue,
   loadRuntimeSessions,
   loadThinkingPref,
   loadUsageCache,
@@ -50,6 +53,7 @@ import {
   loadWizPrefix,
   saveAvailableMcps,
   saveConfig,
+  saveGoalQueue,
   saveRuntimeSessions,
   saveThinkingPref,
   saveUsageIntervalMs,
@@ -66,6 +70,8 @@ export default defineBackground(() => {
   let wizPrefix = '';
   let usageSignature = '';
   let availableMcps: string[] = [];
+  let goalQueue: QueuedGoal[] = [];
+  let queueAutoRun = false;
   const usage: UsageState = {
     loading: false,
     error: null,
@@ -143,8 +149,8 @@ export default defineBackground(() => {
   function initOnce(): Promise<void> {
     if (!initPromise) {
       initPromise = (async () => {
-        const [cfg, thinkPref, prefix, sig, cachedUsage, intervalMs, savedMcps] = await Promise.all(
-          [
+        const [cfg, thinkPref, prefix, sig, cachedUsage, intervalMs, savedMcps, savedQueue] =
+          await Promise.all([
             loadConfig(),
             loadThinkingPref(),
             loadWizPrefix(),
@@ -152,8 +158,8 @@ export default defineBackground(() => {
             loadUsageCache(),
             loadUsageIntervalMs(),
             loadAvailableMcps(),
-          ]
-        );
+            loadGoalQueue(),
+          ]);
         config = cfg;
         thinking = thinkPref;
         wizPrefix = prefix;
@@ -163,6 +169,8 @@ export default defineBackground(() => {
         if (savedMcps.length > 0 && availableMcps.length === 0) {
           availableMcps = savedMcps;
         }
+        goalQueue = savedQueue.items;
+        queueAutoRun = savedQueue.autoRun;
 
         await hydratePersistedSessions();
 
@@ -202,7 +210,7 @@ export default defineBackground(() => {
   const lastTodoParsedText = new Map<number, string>();
 
   const hub = createSnapshotHub(
-    () => ({ activeTabId, config, usage, thinking, availableMcps }),
+    () => ({ activeTabId, config, usage, thinking, availableMcps, goalQueue, queueAutoRun }),
     () => sessions
   );
 
@@ -406,6 +414,21 @@ export default defineBackground(() => {
       notifyUser(titleMap[status] || 'Gemini Agent 状态更新', reason);
     }
     broadcastSnapshot(true, true);
+
+    // Goal Queue auto-advance: when a Goal completes, pop and launch the next queued Goal after 3s
+    if (status === 'completed' && queueAutoRun && goalQueue.length > 0) {
+      const { next, rest } = popNextGoal(goalQueue);
+      if (next) {
+        goalQueue = rest;
+        void saveGoalQueue(goalQueue, queueAutoRun);
+        pushLog(session, `队列自动接续：3 秒后开始下一个 Goal「${next.text.slice(0, 36)}…」`, 'ok');
+        broadcastSnapshot(true, true);
+        const targetTabId = session.tabId;
+        setTimeout(() => {
+          void runTabTask(targetTabId, () => startGoalForTab(targetTabId, next.text));
+        }, 3000);
+      }
+    }
   }
 
   async function triggerNextRound(
@@ -1008,7 +1031,7 @@ export default defineBackground(() => {
   }
 
   // ==================== Panel Actions ====================
-  async function startGoalForTab(tabId: number) {
+  async function startGoalForTab(tabId: number, overrideGoal?: string) {
     const obs = await sendTabCommand<DomObservation>(tabId, { type: 'CMD_GET_OBS' });
     if (!obs) {
       const s = getOrCreateSession(tabId);
@@ -1038,6 +1061,10 @@ export default defineBackground(() => {
     // Freeze Goal-scoped settings for this tab so later config edits (e.g. for another tab)
     // never change this Goal mid-run.
     session.goalSpec = snapshotGoalSpec(config);
+    if (overrideGoal !== undefined) {
+      session.goalSpec.initialGoal = overrideGoal;
+    }
+    const goalCfg = cfgOf(session);
     session.extraRounds = 0;
     session.handoffStage = null;
     session.handoffSummary = '';
@@ -1047,15 +1074,15 @@ export default defineBackground(() => {
     session.consecutiveLoopHits = 0;
     session.recentResponses = [];
     session.verificationTriggered = false;
-    const initial = (config.initialGoal || '').trim();
+    const initial = (goalCfg.initialGoal || '').trim();
     const takeoverAfterPlan =
       !initial &&
-      config.planFirstMode &&
+      goalCfg.planFirstMode &&
       Boolean(
         obs.latestResponseText &&
-        checkKeywordMatch(obs.latestResponseText, config.planPauseKeyword, config)
+        checkKeywordMatch(obs.latestResponseText, goalCfg.planPauseKeyword, goalCfg)
       );
-    session.planApproved = !config.planFirstMode || takeoverAfterPlan;
+    session.planApproved = !goalCfg.planFirstMode || takeoverAfterPlan;
     session.pendingApproval = null;
     session.quotaWakeAt = null;
     session.lockedPath = obs.pathname;
@@ -1065,14 +1092,14 @@ export default defineBackground(() => {
 
     if (initial) {
       const modes = [
-        config.planFirstMode ? '先出计划' : '',
-        config.orchestratorParallelMode ? '主从并行' : '',
+        goalCfg.planFirstMode ? '先出计划' : '',
+        goalCfg.orchestratorParallelMode ? '主从并行' : '',
       ].filter(Boolean);
       const label = modes.length > 0 ? `发送初始目标（${modes.join(' + ')}）` : '发送初始目标';
-      await triggerNextRound(session, buildStartPrompt(config), label);
+      await triggerNextRound(session, buildStartPrompt(goalCfg), label);
     } else if (
       obs.isGenerating ||
-      (config.waitForSubagents && (obs.runningSubagentsCount || 0) > 0)
+      (goalCfg.waitForSubagents && (obs.runningSubagentsCount || 0) > 0)
     ) {
       session.currentRound = 1;
       session.runningSubagentsCount = obs.runningSubagentsCount || 0;
@@ -1092,8 +1119,8 @@ export default defineBackground(() => {
       broadcastSnapshot();
     } else {
       const takeoverPrompt = takeoverAfterPlan
-        ? buildContinuePrompt(config, 1, true, false)
-        : buildStartPrompt(config);
+        ? buildContinuePrompt(goalCfg, 1, true, false)
+        : buildStartPrompt(goalCfg);
       await triggerNextRound(
         session,
         takeoverPrompt,
@@ -1474,6 +1501,39 @@ export default defineBackground(() => {
         error: res?.error || '未能从当前页面读取工具列表，请刷新 Gemini 页面后重试',
       };
     },
+    PANEL_QUEUE_ADD: async (msg) => {
+      goalQueue = enqueueGoal(goalQueue, msg.text);
+      await saveGoalQueue(goalQueue, queueAutoRun);
+      broadcastSnapshot(false);
+      return { ok: true };
+    },
+    PANEL_QUEUE_REMOVE: async (msg) => {
+      goalQueue = removeGoal(goalQueue, msg.id);
+      await saveGoalQueue(goalQueue, queueAutoRun);
+      broadcastSnapshot(false);
+      return { ok: true };
+    },
+    PANEL_QUEUE_MOVE: async (msg) => {
+      goalQueue = moveGoal(goalQueue, msg.id, msg.dir);
+      await saveGoalQueue(goalQueue, queueAutoRun);
+      broadcastSnapshot(false);
+      return { ok: true };
+    },
+    PANEL_QUEUE_SET_AUTORUN: async (msg) => {
+      queueAutoRun = Boolean(msg.enabled);
+      await saveGoalQueue(goalQueue, queueAutoRun);
+      broadcastSnapshot(false);
+      return { ok: true };
+    },
+    PANEL_QUEUE_START_NEXT: async (msg) => {
+      const { next, rest } = popNextGoal(goalQueue);
+      if (!next) return { ok: false };
+      goalQueue = rest;
+      await saveGoalQueue(goalQueue, queueAutoRun);
+      broadcastSnapshot(false);
+      await startGoalForTab(msg.tabId, next.text);
+      return { ok: true };
+    },
   };
 
   chrome.runtime.onMessage.addListener(
@@ -1520,7 +1580,8 @@ export default defineBackground(() => {
           msg.type === 'PANEL_RESUME_GOAL' ||
           msg.type === 'PANEL_APPROVAL_DECISION' ||
           msg.type === 'PANEL_PLAN_DECISION' ||
-          msg.type === 'PANEL_REVIEW_DECISION')
+          msg.type === 'PANEL_REVIEW_DECISION' ||
+          msg.type === 'PANEL_QUEUE_START_NEXT')
           ? msg.tabId
           : null;
       initOnce()

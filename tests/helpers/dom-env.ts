@@ -47,7 +47,17 @@ export function installDomEnv(url = 'https://gemini.google.com/app/abc123'): Dom
     const visible = this.isConnected && !this.closest('[hidden]');
     const w = visible ? 120 : 0;
     const h = visible ? 24 : 0;
-    return { x: 0, y: 0, top: 0, left: 0, right: w, bottom: h, width: w, height: h, toJSON() {} } as DOMRect;
+    return {
+      x: 0,
+      y: 0,
+      top: 0,
+      left: 0,
+      right: w,
+      bottom: h,
+      width: w,
+      height: h,
+      toJSON() {},
+    } as DOMRect;
   };
 
   current = {

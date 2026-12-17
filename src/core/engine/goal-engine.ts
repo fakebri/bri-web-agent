@@ -35,7 +35,11 @@ export function isTurnFinished(t: TurnTiming): boolean {
   );
 }
 
-function doneOrReview(config: AgentConfig, reviewReason: string, doneReason: string): SettleOutcome {
+function doneOrReview(
+  config: AgentConfig,
+  reviewReason: string,
+  doneReason: string
+): SettleOutcome {
   return config.requireHumanReviewOnDone
     ? { kind: 'stop', status: 'pending_review', reason: reviewReason }
     : { kind: 'stop', status: 'completed', reason: doneReason };
@@ -113,7 +117,11 @@ export function settleTurn(
   }
 
   // e. Loop breaker
-  const loopCheck = detectResponseLoop(latestText, session.recentResponses, config.loopSimilarityThreshold);
+  const loopCheck = detectResponseLoop(
+    latestText,
+    session.recentResponses,
+    config.loopSimilarityThreshold
+  );
   session.recentResponses.push(latestText.slice(-2000));
   if (session.recentResponses.length > 5) session.recentResponses.shift();
 

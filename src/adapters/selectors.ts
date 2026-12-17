@@ -86,8 +86,7 @@ export const SELECTORS = {
 
   userQueryAncestor: 'user-query, .user-query-container, .query-content',
 
-  mentionContainers:
-    'at-mentions-menu-v2, .cdk-overlay-container, [role="listbox"], [role="menu"]',
+  mentionContainers: 'at-mentions-menu-v2, .cdk-overlay-container, [role="listbox"], [role="menu"]',
 
   mentionItems: '[role="option"], [role="menuitem"], mat-option, gem-menu-item, button, li',
 

@@ -254,7 +254,8 @@ export function evaluateToolApproval(
   sessionAllowList: string[],
   rawScanText?: string
 ): ApprovalEvaluation {
-  const fullBody = (rawScanText && rawScanText.length >= summary.length ? rawScanText : summary) || '';
+  const fullBody =
+    (rawScanText && rawScanText.length >= summary.length ? rawScanText : summary) || '';
   const combinedFull = `${toolName}\n${fullBody}`.trim();
 
   // 1. Always check high-risk blacklist first against full untruncated payload —

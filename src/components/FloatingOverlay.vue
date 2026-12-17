@@ -145,10 +145,7 @@ function onPointerMove(e: PointerEvent) {
   }
 }
 
-function onPointerUp(
-  e: PointerEvent,
-  targetView: 'usage' | 'goal' | 'tools' | 'tabs' | 'todo'
-) {
+function onPointerUp(e: PointerEvent, targetView: 'usage' | 'goal' | 'tools' | 'tabs' | 'todo') {
   if (!dragging) return;
   dragging = false;
   isDragging.value = false;
@@ -245,8 +242,12 @@ const rootStyle = computed(() => {
 
 const fiveHourly = computed(() => snapshot.value.usage.data?.fiveHourly || null);
 const weekly = computed(() => snapshot.value.usage.data?.weekly || null);
-const r5 = computed(() => (typeof fiveHourly.value?.percentageUsed === 'number' ? fiveHourly.value.percentageUsed : null));
-const rw = computed(() => (typeof weekly.value?.percentageUsed === 'number' ? weekly.value.percentageUsed : null));
+const r5 = computed(() =>
+  typeof fiveHourly.value?.percentageUsed === 'number' ? fiveHourly.value.percentageUsed : null
+);
+const rw = computed(() =>
+  typeof weekly.value?.percentageUsed === 'number' ? weekly.value.percentageUsed : null
+);
 
 const tpsData = computed(() => currentSession.value?.tps || null);
 
@@ -378,9 +379,7 @@ const tabsDotColor = computed(() => {
   if (anyApprovalCount.value > 0) return 'var(--danger)';
   if (anyReviewCount.value > 0) return 'var(--accent)';
   if (
-    sessionList.value.some((s) =>
-      ['waiting_gen', 'cooldown', 'waiting_quota'].includes(s.status)
-    )
+    sessionList.value.some((s) => ['waiting_gen', 'cooldown', 'waiting_quota'].includes(s.status))
   ) {
     return 'var(--ok)';
   }
@@ -445,14 +444,12 @@ function closeCard() {
       >
         <span
           class="gum-dot"
-          :class="{ 'gum-dot-pulse': isActiveSession || currentSession?.status === 'waiting_approval' }"
+          :class="{
+            'gum-dot-pulse': isActiveSession || currentSession?.status === 'waiting_approval',
+          }"
           :style="{ backgroundColor: goalDotColor }"
         />
-        <span
-          v-if="!isGoalEnded"
-          class="gum-pill-val"
-          :style="{ color: goalPillColor }"
-        >
+        <span v-if="!isGoalEnded" class="gum-pill-val" :style="{ color: goalPillColor }">
           {{ goalPillText }}
         </span>
         <span v-else class="gum-pill-label" style="color: var(--danger); font-weight: 600">
@@ -477,20 +474,17 @@ function closeCard() {
           'gum-dragging': isDragging,
           'gum-pill-active': expanded && activeView === 'todo',
         }"
-        :title="currentTodoActiveText ? `当前进行：${currentTodoActiveText}（点击展开清单）` : '点击展开独立任务清单，按住可拖动'"
+        :title="
+          currentTodoActiveText
+            ? `当前进行：${currentTodoActiveText}（点击展开清单）`
+            : '点击展开独立任务清单，按住可拖动'
+        "
         @pointerdown="onPointerDown"
         @pointermove="onPointerMove"
         @pointerup="(e) => onPointerUp(e, 'todo')"
       >
         <svg viewBox="0 0 14 14" width="14" height="14" style="flex-shrink: 0" aria-hidden="true">
-          <circle
-            cx="7"
-            cy="7"
-            r="5.2"
-            fill="none"
-            stroke="var(--track)"
-            stroke-width="1.9"
-          />
+          <circle cx="7" cy="7" r="5.2" fill="none" stroke="var(--track)" stroke-width="1.9" />
           <circle
             cx="7"
             cy="7"
@@ -515,10 +509,7 @@ function closeCard() {
           />
         </svg>
         <span v-if="!currentTodoActiveText" class="gum-pill-label">Todo</span>
-        <span
-          class="gum-pill-val"
-          :style="{ color: todoAllDone ? 'var(--ok)' : 'var(--accent)' }"
-        >
+        <span class="gum-pill-val" :style="{ color: todoAllDone ? 'var(--ok)' : 'var(--accent)' }">
           {{ currentSession.todoProgress.done }}/{{ currentSession.todoProgress.total }}
         </span>
         <template v-if="currentTodoActiveText">
@@ -561,14 +552,18 @@ function closeCard() {
 
         <span class="gum-pill-item">
           <span class="gum-pill-label">5h</span>
-          <span class="gum-pill-val" :style="{ color: levelColor(r5) }">{{ formatPct(r5, true) }}</span>
+          <span class="gum-pill-val" :style="{ color: levelColor(r5) }">{{
+            formatPct(r5, true)
+          }}</span>
         </span>
 
         <span class="gum-sep" />
 
         <span class="gum-pill-item">
           <span class="gum-pill-label">周</span>
-          <span class="gum-pill-val" :style="{ color: levelColor(rw) }">{{ formatPct(rw, true) }}</span>
+          <span class="gum-pill-val" :style="{ color: levelColor(rw) }">{{
+            formatPct(rw, true)
+          }}</span>
         </span>
 
         <button
@@ -710,7 +705,9 @@ function closeCard() {
           :class="{ active: activeView === 'tools' }"
           @click="activeView = 'tools'"
         >
-          工具<span v-if="anyApprovalCount > 0" style="color: var(--danger); margin-left: 3px">●</span>
+          工具<span v-if="anyApprovalCount > 0" style="color: var(--danger); margin-left: 3px"
+            >●</span
+          >
         </button>
         <button
           type="button"
@@ -827,7 +824,9 @@ function closeCard() {
               class="gum-pool-pct"
               :style="{ color: tpsData?.active ? 'var(--ok)' : 'var(--accent)' }"
             >
-              {{ tpsData && tpsData.current > 0 ? `${tpsData.current.toFixed(1)} tok/s` : '-- tok/s' }}
+              {{
+                tpsData && tpsData.current > 0 ? `${tpsData.current.toFixed(1)} tok/s` : '-- tok/s'
+              }}
             </span>
           </div>
 
@@ -882,9 +881,23 @@ function closeCard() {
           </div>
 
           <div class="gum-tps-stats">
-            <span>最高 <strong>{{ tpsData && tpsData.max > 0 ? tpsData.max.toFixed(1) : '--' }}</strong></span>
-            <span>最低 <strong>{{ tpsData && tpsData.min > 0 ? tpsData.min.toFixed(1) : '--' }}</strong></span>
-            <span>均值 <strong>{{ tpsData && tpsData.avg > 0 ? tpsData.avg.toFixed(1) : '--' }}</strong> tok/s</span>
+            <span
+              >最高
+              <strong>{{
+                tpsData && tpsData.max > 0 ? tpsData.max.toFixed(1) : '--'
+              }}</strong></span
+            >
+            <span
+              >最低
+              <strong>{{
+                tpsData && tpsData.min > 0 ? tpsData.min.toFixed(1) : '--'
+              }}</strong></span
+            >
+            <span
+              >均值
+              <strong>{{ tpsData && tpsData.avg > 0 ? tpsData.avg.toFixed(1) : '--' }}</strong>
+              tok/s</span
+            >
           </div>
         </div>
 
@@ -978,7 +991,11 @@ function closeCard() {
               结束
             </button>
           </template>
-          <template v-else-if="currentSession.status === 'pending_plan' || currentSession.status === 'pending_review'">
+          <template
+            v-else-if="
+              currentSession.status === 'pending_plan' || currentSession.status === 'pending_review'
+            "
+          >
             <button
               type="button"
               class="btn btn-danger"
@@ -1003,7 +1020,9 @@ function closeCard() {
         <ReviewPanel
           v-if="currentSession"
           :session="currentSession"
-          @set-steering="(text) => sendBg({ type: 'PANEL_SET_STEERING', tabId: currentSession!.tabId, text })"
+          @set-steering="
+            (text) => sendBg({ type: 'PANEL_SET_STEERING', tabId: currentSession!.tabId, text })
+          "
           @plan-decision="
             (decision, feedback) =>
               sendBg({

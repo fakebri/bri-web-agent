@@ -154,13 +154,7 @@ function submitReviewReject() {
       <button class="btn btn-ok" style="flex: 1" @click="emit('reviewDecision', 'accept')">
         确认收工
       </button>
-      <button
-        class="btn btn-warn"
-        style="flex: 1"
-        @click="submitReviewReject"
-      >
-        打回继续跑
-      </button>
+      <button class="btn btn-warn" style="flex: 1" @click="submitReviewReject">打回继续跑</button>
     </div>
   </div>
 

@@ -175,13 +175,7 @@ onUnmounted(() => {
       <line x1="12" y1="17" x2="12" y2="21" />
       <line x1="8" y1="21" x2="16" y2="21" />
     </svg>
-    <svg
-      v-else
-      viewBox="0 0 24 24"
-      width="13"
-      height="13"
-      fill="currentColor"
-    >
+    <svg v-else viewBox="0 0 24 24" width="13" height="13" fill="currentColor">
       <rect x="6" y="6" width="12" height="12" rx="2.5" />
     </svg>
   </button>

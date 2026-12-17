@@ -210,8 +210,7 @@ describe('state-machine: checkKeywordMatch', () => {
 
 describe('state-machine: detectSubagentWaitFromTurnTexts', () => {
   it('detects active subagents from inline status text and paused-waiting-for-subagents turn', () => {
-    const dispatchTurn =
-      '已并行派发 3 个只读调研子 Agent\n1个子智能体正在运行（共3个）';
+    const dispatchTurn = '已并行派发 3 个只读调研子 Agent\n1个子智能体正在运行（共3个）';
     assert.equal(detectSubagentWaitFromTurnTexts(dispatchTurn), 1);
 
     assert.equal(
@@ -222,20 +221,11 @@ describe('state-machine: detectSubagentWaitFromTurnTexts', () => {
       1
     );
 
-    assert.equal(
-      detectSubagentWaitFromTurnTexts('7个子智能体正在运行'),
-      7
-    );
+    assert.equal(detectSubagentWaitFromTurnTexts('7个子智能体正在运行'), 7);
 
-    assert.equal(
-      detectSubagentWaitFromTurnTexts('', '阶段派发完成\n7个子智能体正在运行'),
-      7
-    );
+    assert.equal(detectSubagentWaitFromTurnTexts('', '阶段派发完成\n7个子智能体正在运行'), 7);
 
-    assert.equal(
-      detectSubagentWaitFromTurnTexts('2 subagents running (3 total)'),
-      2
-    );
+    assert.equal(detectSubagentWaitFromTurnTexts('2 subagents running (3 total)'), 2);
 
     const finalPlanTurn =
       '所有调研子 Agent 已完成，完整实施计划如下：\n- [x] 调研完成\n\n[PLAN_READY]';
@@ -327,7 +317,9 @@ describe('state-machine: buildOrchestratorDirective & checkQuotaGuard', () => {
 
 describe('watchdog: computeTextSimilarity & detectResponseLoop', () => {
   it('detects repetitive loops and allows normal progress', () => {
-    assert.ok(computeTextSimilarity('相同文本测试内容完全一致', '相同文本测试内容完全一致') >= 0.99);
+    assert.ok(
+      computeTextSimilarity('相同文本测试内容完全一致', '相同文本测试内容完全一致') >= 0.99
+    );
 
     const history = [
       '抱歉，当前无法访问目标目录，请先确认路径权限设置是否正确后再继续执行。',

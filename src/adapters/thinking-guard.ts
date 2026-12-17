@@ -160,7 +160,9 @@ export function installThinkingLevelGuard(
   }
 
   function findThinkingOptionItems(trigger: Element): HTMLElement[] {
-    const byJslog = Array.from(document.querySelectorAll<HTMLElement>(SELECTORS.thinkingOptionItems));
+    const byJslog = Array.from(
+      document.querySelectorAll<HTMLElement>(SELECTORS.thinkingOptionItems)
+    );
     if (byJslog.length > 0) return byJslog;
     const controlsId = trigger.getAttribute('aria-controls');
     if (controlsId) {
@@ -379,8 +381,7 @@ export function installThinkingLevelGuard(
           if (
             target === modeBtn ||
             modeBtn.contains(target) ||
-            (target.nodeType === 1 &&
-              (target as Element).querySelector?.(SELECTORS.modeMenuButton))
+            (target.nodeType === 1 && (target as Element).querySelector?.(SELECTORS.modeMenuButton))
           ) {
             scheduleCheck(100, 'button-mutation');
             return;

@@ -1,9 +1,6 @@
 import { SELECTORS } from './selectors';
 import type { AgentConfig, DomObservation, TpsMetrics } from '../core/types';
-import {
-  detectSubagentWaitFromTurnTexts,
-  getNormalizedMcpList,
-} from '../core/state-machine';
+import { detectSubagentWaitFromTurnTexts, getNormalizedMcpList } from '../core/state-machine';
 
 export function isVisible(node: Element | null): node is HTMLElement {
   if (!node || !node.isConnected) return false;
@@ -85,7 +82,9 @@ export function isInTaskMode(): boolean {
 
   const chatWin = document.querySelector(SELECTORS.chatRoot);
   if (chatWin) {
-    const statusBadges = chatWin.querySelectorAll('[class*="status"], [class*="footer"], [class*="task"]');
+    const statusBadges = chatWin.querySelectorAll(
+      '[class*="status"], [class*="footer"], [class*="task"]'
+    );
     for (const el of statusBadges) {
       const txt = (el.textContent || '').trim();
       if (txt === '已完成' || txt === 'Completed' || txt === '已停止' || txt === 'Stopped') {
@@ -266,7 +265,8 @@ export function detectErrorBanner(): { text: string | null; hasRetryButton: bool
 
 // ==================== MCP / Tool Approval Card Detection ====================
 
-const ALLOW_BTN_RE = /^(允许|确认|批准|同意|继续执行|始终允许|Allow|Approve|Confirm|Accept|Run|Allow once)$/i;
+const ALLOW_BTN_RE =
+  /^(允许|确认|批准|同意|继续执行|始终允许|Allow|Approve|Confirm|Accept|Run|Allow once)$/i;
 const DENY_BTN_RE = /^(拒绝|取消|不允许|Deny|Decline|Reject|Cancel|Block)$/i;
 
 export interface ActiveApprovalCard {
@@ -317,7 +317,11 @@ export function findActiveApprovalCard(): ActiveApprovalCard | null {
       let denyBtn: HTMLButtonElement | null = null;
 
       for (const b of buttons) {
-        const label = ((b.innerText || b.textContent || '').trim() || b.getAttribute('aria-label') || '').trim();
+        const label = (
+          (b.innerText || b.textContent || '').trim() ||
+          b.getAttribute('aria-label') ||
+          ''
+        ).trim();
         if (!allowBtn && ALLOW_BTN_RE.test(label)) {
           allowBtn = b;
         } else if (!denyBtn && DENY_BTN_RE.test(label)) {
@@ -327,7 +331,12 @@ export function findActiveApprovalCard(): ActiveApprovalCard | null {
 
       // Require at least an Allow + Deny pair (or explicit Allow inside dialog/confirmation container)
       if (!allowBtn) continue;
-      if (!denyBtn && !container.matches('[role="dialog"], mat-dialog-container, [class*="confirmation"], [class*="approval"], [class*="permission"]')) {
+      if (
+        !denyBtn &&
+        !container.matches(
+          '[role="dialog"], mat-dialog-container, [class*="confirmation"], [class*="approval"], [class*="permission"]'
+        )
+      ) {
         continue;
       }
 
@@ -439,15 +448,17 @@ function insertTextIntoContentEditable(
       });
       moveCaretToEnd(editor);
     }
-    editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+    editor.dispatchEvent(
+      new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text })
+    );
     editor.dispatchEvent(new Event('change', { bubbles: true }));
   }
 }
 
 function findMatchingMentionOption(cleanName: string): HTMLElement | null {
   const needle = cleanName.toLowerCase().replace(/\s+/g, ' ');
-  const containers = Array.from(document.querySelectorAll(SELECTORS.mentionContainers)).filter((c) =>
-    isVisible(c)
+  const containers = Array.from(document.querySelectorAll(SELECTORS.mentionContainers)).filter(
+    (c) => isVisible(c)
   );
 
   let best: HTMLElement | null = null;
@@ -544,7 +555,10 @@ export async function fillAndSendPrompt(
 
   const mcpList = getNormalizedMcpList(mcpMention);
   let bodyText = (text || '').trim();
-  const docsHint = getFirstTurnProjectDocsHint(liveConfigGetter ? liveConfigGetter() : null, bodyText);
+  const docsHint = getFirstTurnProjectDocsHint(
+    liveConfigGetter ? liveConfigGetter() : null,
+    bodyText
+  );
   if (docsHint) {
     bodyText = bodyText ? `${bodyText}\n\n${docsHint}` : docsHint;
     lastProjectDocsInjectedAt = Date.now();
@@ -789,13 +803,14 @@ export function installGlobalSendInterceptor(getConfig: () => AgentConfig | null
 }
 
 function extractVisibleMentionNames(): string[] {
-  const containers = Array.from(document.querySelectorAll(SELECTORS.mentionContainers)).filter((c) =>
-    isVisible(c)
+  const containers = Array.from(document.querySelectorAll(SELECTORS.mentionContainers)).filter(
+    (c) => isVisible(c)
   );
   const seen = new Set<string>();
   const names: string[] = [];
   const NOISE_EXACT_RE = /^(管理|设置|关闭|取消|更多|manage|settings|close|cancel|more|new|beta)$/i;
-  const NOISE_PARTIAL_RE = /(查看所有|view all|browse all|管理扩展|manage extensions|探索|explore)/i;
+  const NOISE_PARTIAL_RE =
+    /(查看所有|view all|browse all|管理扩展|manage extensions|探索|explore)/i;
 
   for (const container of containers) {
     const items = container.querySelectorAll<HTMLElement>(SELECTORS.mentionItems);
@@ -854,7 +869,9 @@ function clearEditorContent(editor: HTMLElement): void {
   } catch {}
   if (!cleared || getEditorText(editor).length > 0) {
     editor.textContent = '';
-    editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
+    editor.dispatchEvent(
+      new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' })
+    );
     editor.dispatchEvent(new Event('change', { bubbles: true }));
   }
 }
@@ -1057,7 +1074,10 @@ function estimateTextTokens(text: string): number {
   return Math.ceil(cjk * 1.0 + other / 3.8);
 }
 
-function estimateConversationContext(latestCount: number, latestLen: number): {
+function estimateConversationContext(
+  latestCount: number,
+  latestLen: number
+): {
   tokens: number;
   turns: number;
   source: 'network' | 'dom';
@@ -1256,8 +1276,7 @@ export function detectRunningSubagents(
     } else {
       // Fallback: inspect parent of latest <model-response> if conversation-container is absent
       const topNodes = collectTopLevelModelResponseNodes(root);
-      const latestParent =
-        topNodes.length > 0 ? topNodes[topNodes.length - 1].parentElement : null;
+      const latestParent = topNodes.length > 0 ? topNodes[topNodes.length - 1].parentElement : null;
       if (latestParent && latestParent !== root) {
         containerCount = detectSubagentWaitFromTurnTexts(
           extractAssistantContainerText(latestParent),
@@ -1368,7 +1387,10 @@ export function collectDomObservation(): DomObservation {
     tpsStamp === cachedTpsStamp &&
     now - cachedObsAt < OBS_CACHE_MAX_AGE_MS
   ) {
-    const ctx = estimateConversationContext(cachedObs.latestResponseCount, cachedObs.latestResponseText.length);
+    const ctx = estimateConversationContext(
+      cachedObs.latestResponseCount,
+      cachedObs.latestResponseText.length
+    );
     return {
       ...cachedObs,
       title: document.title || 'Gemini',

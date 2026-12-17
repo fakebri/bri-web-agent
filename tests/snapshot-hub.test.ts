@@ -42,7 +42,10 @@ function setup(nTabs = 3) {
     thinking: null,
     availableMcps: [],
   };
-  const hub = createSnapshotHub(() => globals, () => sessions);
+  const hub = createSnapshotHub(
+    () => globals,
+    () => sessions
+  );
   return { sessions, globals, hub };
 }
 
@@ -161,7 +164,8 @@ describe('snapshot-hub: per-port scoping', () => {
     ports.forEach((p, i) => hub.subscribe(p as unknown as chrome.runtime.Port, [i + 1]));
     hub.subscribe(panel as unknown as chrome.runtime.Port, [1]);
     hub.flush();
-    const sizeOf = (ps: FakePort[]) => ps.reduce((n, p) => n + JSON.stringify(p.messages).length, 0);
+    const sizeOf = (ps: FakePort[]) =>
+      ps.reduce((n, p) => n + JSON.stringify(p.messages).length, 0);
     const baseline = sizeOf([...ports, panel]);
 
     let legacyBytes = 0;

@@ -77,7 +77,9 @@ export function formatResetTime(iso: string | null | undefined, compact = false)
 
   const hh = String(target.getHours()).padStart(2, '0');
   const mm = String(target.getMinutes()).padStart(2, '0');
-  const clock = sameDay ? `${hh}:${mm}` : `${target.getMonth() + 1}/${target.getDate()} ${hh}:${mm}`;
+  const clock = sameDay
+    ? `${hh}:${mm}`
+    : `${target.getMonth() + 1}/${target.getDate()} ${hh}:${mm}`;
 
   if (diffMs <= 0) return compact ? `${hh}:${mm} (即将重置)` : `重置 ${clock} (即将重置)`;
   const totalMin = Math.ceil(diffMs / 60_000);
@@ -327,9 +329,8 @@ export function usePanelController(options?: UsePanelControllerOptions) {
 
   const anyReviewCount = computed<number>(
     () =>
-      sessionList.value.filter(
-        (s) => s.status === 'pending_review' || s.status === 'pending_plan'
-      ).length
+      sessionList.value.filter((s) => s.status === 'pending_review' || s.status === 'pending_plan')
+        .length
   );
 
   const tierLabel = computed<string>(() => {

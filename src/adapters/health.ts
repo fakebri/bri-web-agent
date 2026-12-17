@@ -1,5 +1,11 @@
 import { SELECTORS } from './selectors';
-import { findTaskModeButtons, getEditorElement, getSendButton, getStopButton, isVisible } from './gemini-dom';
+import {
+  findTaskModeButtons,
+  getEditorElement,
+  getSendButton,
+  getStopButton,
+  isVisible,
+} from './gemini-dom';
 import type { HealthCheckItem, HealthLevel, HealthReport } from '../core/types';
 
 export type { HealthCheckItem, HealthLevel, HealthReport };
@@ -64,7 +70,11 @@ export function runDomHealthCheck(): HealthReport {
     'send_button',
     '发送 / 停止按钮',
     send || stop ? 'ok' : editor ? 'warn' : 'fail',
-    send ? '发送按钮可见' : stop ? '停止按钮可见（生成中）' : '未找到（输入为空时按钮可能隐藏，可输入一个字再测）'
+    send
+      ? '发送按钮可见'
+      : stop
+        ? '停止按钮可见（生成中）'
+        : '未找到（输入为空时按钮可能隐藏，可输入一个字再测）'
   );
 
   const { taskBtn, chatBtn } = findTaskModeButtons();
@@ -80,7 +90,8 @@ export function runDomHealthCheck(): HealthReport {
   );
 
   const responses = root ? root.querySelectorAll('model-response').length : 0;
-  const fallback = root && responses === 0 ? root.querySelectorAll(SELECTORS.modelResponseNodes).length : 0;
+  const fallback =
+    root && responses === 0 ? root.querySelectorAll(SELECTORS.modelResponseNodes).length : 0;
   add(
     'responses',
     '模型回复节点',

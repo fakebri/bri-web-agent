@@ -28,7 +28,10 @@ function parseTodoLine(rawLine: string): ParsedTodoLine | null {
     const done = mark === 'x' || mark === 'X' || mark === '✓' || mark === '✔';
     const inProgress = mark === '/';
     const label = mdMatch[2].trim();
-    const cleanLabel = label.replace(/\*\*(.+?)\*\*/g, '$1').replace(/`(.+?)`/g, '$1').trim();
+    const cleanLabel = label
+      .replace(/\*\*(.+?)\*\*/g, '$1')
+      .replace(/`(.+?)`/g, '$1')
+      .trim();
     if (!cleanLabel) return null;
     return { item: { text: cleanLabel, done, inProgress }, isCheckbox: true };
   }
@@ -41,7 +44,10 @@ function parseTodoLine(rawLine: string): ParsedTodoLine | null {
     const done = icon === '✅' || icon === '☑' || icon === '✔';
     const inProgress = icon === '⏳' || icon === '🔄';
     const label = uniMatch[2].trim();
-    const cleanLabel = label.replace(/\*\*(.+?)\*\*/g, '$1').replace(/`(.+?)`/g, '$1').trim();
+    const cleanLabel = label
+      .replace(/\*\*(.+?)\*\*/g, '$1')
+      .replace(/`(.+?)`/g, '$1')
+      .trim();
     if (!cleanLabel) return null;
     return { item: { text: cleanLabel, done, inProgress }, isCheckbox: false };
   }
@@ -205,15 +211,17 @@ export function getPrimaryKeyword(config: AgentConfig): string {
   return first || '[GOAL_DONE]';
 }
 
-export function checkKeywordMatch(text: string, rawKeywords: string, config: AgentConfig): string | null {
+export function checkKeywordMatch(
+  text: string,
+  rawKeywords: string,
+  config: AgentConfig
+): string | null {
   if (!text) return null;
   const raw = (rawKeywords || '').trim();
   if (!raw) return null;
 
   // Strip fenced code blocks and inline backticks so quoting `[GOAL_DONE]` or `[PLAN_READY]` in docs/plans never false-triggers
-  const cleanedText = text
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/`[^`\n]+`/g, ' ');
+  const cleanedText = text.replace(/```[\s\S]*?```/g, ' ').replace(/`[^`\n]+`/g, ' ');
 
   if (config.useRegex) {
     try {
@@ -249,7 +257,10 @@ export function checkKeywordMatch(text: string, rawKeywords: string, config: Age
     }
 
     // Ignore occurrences wrapped immediately inside quotes (e.g. "[GOAL_DONE]", '...', 「...」, 『...』, “...”)
-    const quotedRe = new RegExp(`["'“‘「『]\\s*${escaped}\\s*["'”’」』]`, config.ignoreCase ? 'gi' : 'g');
+    const quotedRe = new RegExp(
+      `["'“‘「『]\\s*${escaped}\\s*["'”’」』]`,
+      config.ignoreCase ? 'gi' : 'g'
+    );
     const unquotedText = cleanedText.replace(quotedRe, ' ');
     const haystack = config.ignoreCase ? unquotedText.toLowerCase() : unquotedText;
     const needle = config.ignoreCase ? kw.toLowerCase() : kw;
@@ -268,10 +279,7 @@ const SUBAGENT_RUNNING_GENERIC_RE =
 const SUBAGENT_PAUSED_WAIT_RE =
   /(task processing was paused while waiting for sub-?agents|paused while waiting for sub-?agents|waiting for sub-?agents|正在等待子智能体|等待子智能体|子智能体正在运行)/i;
 
-export function detectSubagentWaitFromTurnTexts(
-  latestTurnText: string,
-  prevTurnText = ''
-): number {
+export function detectSubagentWaitFromTurnTexts(latestTurnText: string, prevTurnText = ''): number {
   const clean = (txt: string) => (txt || '').replace(/[\u200B-\u200D\uFEFF]/g, '');
 
   const parseRunningCount = (txt: string): number => {
@@ -378,10 +386,12 @@ export function buildOrchestratorDirective(
     const names = allTemplates.map((t) => t.name).join('、');
     if (phase === 'start') {
       const catalog = allTemplates.map(formatTemplateLine).join('\n');
-      return [
-        '【主从并行 · 模板按需模式】请作为主编排 Agent 运行，按任务需要从以下内置子 Agent 模板池中挑选合适角色并行派发。派发时须将对应模板的权限边界与执行规范完整写入子 Agent 指令，多个可写子 Agent 严禁同时修改同一文件，并用 `- [ ] [角色名] 子任务` 清单汇报进度：',
-        catalog,
-      ].join('\n') + mcpGatewayNote;
+      return (
+        [
+          '【主从并行 · 模板按需模式】请作为主编排 Agent 运行，按任务需要从以下内置子 Agent 模板池中挑选合适角色并行派发。派发时须将对应模板的权限边界与执行规范完整写入子 Agent 指令，多个可写子 Agent 严禁同时修改同一文件，并用 `- [ ] [角色名] 子任务` 清单汇报进度：',
+          catalog,
+        ].join('\n') + mcpGatewayNote
+      );
     }
     return `【主从并行 · 模板按需】请继续按需从模板池（${names}）中挑选合适子 Agent 并行执行，遵守各自权限边界与规范，并更新 \`- [ ] [角色名] 子任务\` 进度清单。${mcpGatewayNote}`;
   }
@@ -601,15 +611,13 @@ function stripAccountPrefix(path: string): { prefix: string; rest: string } {
 }
 
 function isNewChatEntryPath(rest: string): boolean {
-  return (
-    rest === '/' ||
-    rest === '/app' ||
-    rest === '/devmode' ||
-    /^\/gem\/[^/]+$/.test(rest)
-  );
+  return rest === '/' || rest === '/app' || rest === '/devmode' || /^\/gem\/[^/]+$/.test(rest);
 }
 
-export function isConversationPathCompatible(session: TabSessionState, currentPath: string): boolean {
+export function isConversationPathCompatible(
+  session: TabSessionState,
+  currentPath: string
+): boolean {
   if (!session.lockedPath) return true;
   const locked = stripAccountPrefix(session.lockedPath);
   const curr = stripAccountPrefix(currentPath);

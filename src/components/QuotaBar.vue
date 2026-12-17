@@ -66,13 +66,22 @@ function onSelectInterval(e: Event) {
 
     <div class="grid-2" v-if="usage.data">
       <div>
-        <div style="display: flex; justify-content: space-between; font-size: 11px; margin-bottom: 3px">
+        <div
+          style="display: flex; justify-content: space-between; font-size: 11px; margin-bottom: 3px"
+        >
           <span style="color: var(--muted)">5 小时窗口</span>
           <strong :style="{ color: levelColor(usage.data.fiveHourly?.percentageUsed) }">
             {{ formatPct(usage.data.fiveHourly?.percentageUsed) }}
           </strong>
         </div>
-        <div style="height: 5px; background: var(--track, rgba(255, 255, 255, 0.1)); border-radius: 99px; overflow: hidden">
+        <div
+          style="
+            height: 5px;
+            background: var(--track, rgba(255, 255, 255, 0.1));
+            border-radius: 99px;
+            overflow: hidden;
+          "
+        >
           <div
             style="height: 100%; border-radius: 99px; transition: width 0.3s ease"
             :style="{
@@ -87,13 +96,22 @@ function onSelectInterval(e: Event) {
       </div>
 
       <div>
-        <div style="display: flex; justify-content: space-between; font-size: 11px; margin-bottom: 3px">
+        <div
+          style="display: flex; justify-content: space-between; font-size: 11px; margin-bottom: 3px"
+        >
           <span style="color: var(--muted)">每周限额</span>
           <strong :style="{ color: levelColor(usage.data.weekly?.percentageUsed) }">
             {{ formatPct(usage.data.weekly?.percentageUsed) }}
           </strong>
         </div>
-        <div style="height: 5px; background: var(--track, rgba(255, 255, 255, 0.1)); border-radius: 99px; overflow: hidden">
+        <div
+          style="
+            height: 5px;
+            background: var(--track, rgba(255, 255, 255, 0.1));
+            border-radius: 99px;
+            overflow: hidden;
+          "
+        >
           <div
             style="height: 100%; border-radius: 99px; transition: width 0.3s ease"
             :style="{

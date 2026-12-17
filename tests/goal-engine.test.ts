@@ -10,13 +10,26 @@ function cfg(overrides: Partial<AgentConfig> = {}): AgentConfig {
 }
 
 function session(overrides: Partial<TabSessionState> = {}): TabSessionState {
-  return { ...createInitialSession(1), status: 'waiting_gen', currentRound: 1, planApproved: true, ...overrides };
+  return {
+    ...createInitialSession(1),
+    status: 'waiting_gen',
+    currentRound: 1,
+    planApproved: true,
+    ...overrides,
+  };
 }
 
-const uniq = (n: number) => `第 ${n} 轮：完成了模块 ${n} 的改造，涉及文件 src/m${n}.ts，新增测试 ${n * 7} 条。`;
+const uniq = (n: number) =>
+  `第 ${n} 轮：完成了模块 ${n} 的改造，涉及文件 src/m${n}.ts，新增测试 ${n * 7} 条。`;
 
 describe('goal-engine: isTurnFinished', () => {
-  const base = { effectivelyGenerating: false, sawGeneratingInTurn: true, stableMs: 2500, elapsedMs: 9000, responseChanged: true };
+  const base = {
+    effectivelyGenerating: false,
+    sawGeneratingInTurn: true,
+    stableMs: 2500,
+    elapsedMs: 9000,
+    responseChanged: true,
+  };
   it('finishes after generation stopped and text was stable for 2s', () => {
     assert.equal(isTurnFinished(base), true);
   });
@@ -29,7 +42,10 @@ describe('goal-engine: isTurnFinished', () => {
   it('accepts a changed response without observed generation after 8s', () => {
     assert.equal(isTurnFinished({ ...base, sawGeneratingInTurn: false, elapsedMs: 8500 }), true);
     assert.equal(isTurnFinished({ ...base, sawGeneratingInTurn: false, elapsedMs: 5000 }), false);
-    assert.equal(isTurnFinished({ ...base, sawGeneratingInTurn: false, responseChanged: false }), false);
+    assert.equal(
+      isTurnFinished({ ...base, sawGeneratingInTurn: false, responseChanged: false }),
+      false
+    );
   });
 });
 
@@ -138,7 +154,12 @@ describe('goal-engine: loop breaker, limits, step mode', () => {
   });
 
   it('otherwise schedules the next round after the configured cooldown', () => {
-    const out = settleTurn(session({ currentRound: 2 }), cfg({ cooldownSec: 6, maxRounds: 0 }), uniq(2), uniq(2));
+    const out = settleTurn(
+      session({ currentRound: 2 }),
+      cfg({ cooldownSec: 6, maxRounds: 0 }),
+      uniq(2),
+      uniq(2)
+    );
     assert.deepEqual(out, { kind: 'cooldown', seconds: 6, log: '第 2 轮完成，6 秒后进入下一轮…' });
   });
 });

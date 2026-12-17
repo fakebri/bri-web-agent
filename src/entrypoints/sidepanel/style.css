@@ -32,7 +32,9 @@ body {
   padding: 0;
   background: var(--bg);
   color: var(--text);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Google Sans", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  font-family:
+    -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Google Sans', 'PingFang SC',
+    'Microsoft YaHei', system-ui, sans-serif;
   font-size: 13px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
@@ -108,7 +110,10 @@ select {
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  transition: opacity 0.15s ease, background 0.16s ease, transform 0.12s cubic-bezier(0.32, 0.72, 0, 1);
+  transition:
+    opacity 0.15s ease,
+    background 0.16s ease,
+    transform 0.12s cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 .btn:hover {
@@ -164,7 +169,9 @@ select {
   padding: 2px 5px;
   border-radius: 6px;
   cursor: pointer;
-  transition: background 0.15s ease, opacity 0.15s ease;
+  transition:
+    background 0.15s ease,
+    opacity 0.15s ease;
 }
 
 .text-action-btn:hover {
@@ -187,7 +194,9 @@ select {
   padding: 6.5px 9px;
   font-size: 12px;
   outline: none;
-  transition: border-color 0.16s ease, background 0.16s ease;
+  transition:
+    border-color 0.16s ease,
+    background 0.16s ease;
 }
 
 .input:focus,
@@ -232,8 +241,12 @@ select {
   height: 16px;
   border-radius: 999px;
   background: #ffffff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3), 0 0.5px 1px rgba(0, 0, 0, 0.16);
-  transition: transform 0.24s cubic-bezier(0.32, 0.72, 0, 1), width 0.14s ease;
+  box-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.3),
+    0 0.5px 1px rgba(0, 0, 0, 0.16);
+  transition:
+    transform 0.24s cubic-bezier(0.32, 0.72, 0, 1),
+    width 0.14s ease;
 }
 
 .ios-switch:active .ios-switch-thumb {
@@ -304,7 +317,11 @@ select {
   color: var(--muted);
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.18s cubic-bezier(0.32, 0.72, 0, 1), border-color 0.18s ease, color 0.16s ease, box-shadow 0.18s ease;
+  transition:
+    background 0.18s cubic-bezier(0.32, 0.72, 0, 1),
+    border-color 0.18s ease,
+    color 0.16s ease,
+    box-shadow 0.18s ease;
 }
 
 .seg-item:hover:not(.active) {
@@ -316,7 +333,9 @@ select {
   border-color: var(--seg-active-border);
   color: var(--seg-active-text);
   font-weight: 600;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18), inset 0 0.5px 0 rgba(255, 255, 255, 0.12);
+  box-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.18),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.12);
 }
 
 .label {
@@ -417,7 +436,10 @@ select {
   font-weight: 500;
   line-height: 1.25;
   cursor: pointer;
-  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  transition:
+    background 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease;
 }
 
 .mcp-chip:hover {
@@ -620,7 +642,11 @@ select {
   justify-content: center;
   cursor: pointer;
   padding: 0;
-  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.12s ease;
+  transition:
+    background 0.16s ease,
+    border-color 0.16s ease,
+    color 0.16s ease,
+    transform 0.12s ease;
 }
 
 .voice-mic-btn:hover {
@@ -786,7 +812,10 @@ select {
   border-radius: 8px;
   background: transparent;
   border: 1px solid transparent;
-  transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease,
+    opacity 0.15s ease;
 }
 
 .todo-row + .todo-row:not(.is-doing) {
@@ -893,7 +922,11 @@ select {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   line-height: 1.35;
   cursor: pointer;
-  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.1s ease;
+  transition:
+    background 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease,
+    transform 0.1s ease;
 }
 
 .quick-token-btn:hover {

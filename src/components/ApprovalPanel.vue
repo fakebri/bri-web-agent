@@ -90,7 +90,11 @@ function addCustomMcp() {
           color: session.pendingApproval.riskLevel === 'high' ? 'var(--danger)' : 'var(--warn)',
         }"
       >
-        {{ session.pendingApproval.riskLevel === 'high' ? '高危调用拦截 · 待审批' : 'MCP 工具调用 · 待审批' }}
+        {{
+          session.pendingApproval.riskLevel === 'high'
+            ? '高危调用拦截 · 待审批'
+            : 'MCP 工具调用 · 待审批'
+        }}
       </span>
       <span
         class="badge"
@@ -145,14 +149,7 @@ function addCustomMcp() {
       >
         本会话白名单
       </button>
-      <button
-        type="button"
-        class="btn btn-danger"
-        style="flex: 1"
-        @click="submitDeny"
-      >
-        拒绝
-      </button>
+      <button type="button" class="btn btn-danger" style="flex: 1" @click="submitDeny">拒绝</button>
     </div>
   </div>
 
@@ -232,7 +229,9 @@ function addCustomMcp() {
   <div class="card">
     <div class="setting-row">
       <div class="setting-info">
-        <span class="setting-label" style="font-size: 12.5px; font-weight: 600">项目规范自动加载</span>
+        <span class="setting-label" style="font-size: 12.5px; font-weight: 600"
+          >项目规范自动加载</span
+        >
         <span class="setting-desc">新对话首轮提示读取项目根目录规范文档（每段对话仅注入一次）</span>
       </div>
       <button
@@ -281,7 +280,9 @@ function addCustomMcp() {
   <div class="card">
     <div class="setting-row">
       <div class="setting-info">
-        <span class="setting-label" style="font-size: 12.5px; font-weight: 600">MCP 工具调用自动审批</span>
+        <span class="setting-label" style="font-size: 12.5px; font-weight: 600"
+          >MCP 工具调用自动审批</span
+        >
         <span class="setting-desc">普通对话与任务模式全局生效，自动放行白名单工具</span>
       </div>
       <button
@@ -301,7 +302,9 @@ function addCustomMcp() {
       <select
         class="select"
         :value="config.approvalMode"
-        @change="setField('approvalMode', ($event.target as HTMLSelectElement).value as ApprovalMode)"
+        @change="
+          setField('approvalMode', ($event.target as HTMLSelectElement).value as ApprovalMode)
+        "
       >
         <option value="auto_whitelist">白名单自动放行，其余弹窗人工审批（推荐）</option>
         <option value="auto_safe">除黑名单高危操作外，其余全部自动放行</option>
@@ -309,10 +312,7 @@ function addCustomMcp() {
       </select>
     </div>
 
-    <div
-      v-if="session && session.sessionAllowList.length > 0"
-      class="row setting-row-divider"
-    >
+    <div v-if="session && session.sessionAllowList.length > 0" class="row setting-row-divider">
       <label class="label">本会话白名单（点 ✕ 撤销）</label>
       <div
         v-for="rule in session.sessionAllowList"

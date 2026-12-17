@@ -44,9 +44,7 @@ interface DisplayItem {
 const displayItems = computed<DisplayItem[]>(() => {
   const hasExplicitDoing = props.progress.items.some((i) => !i.done && i.inProgress);
   const firstPendingIdx =
-    !hasExplicitDoing && props.active
-      ? props.progress.items.findIndex((i) => !i.done)
-      : -1;
+    !hasExplicitDoing && props.active ? props.progress.items.findIndex((i) => !i.done) : -1;
 
   return props.progress.items.map((item: TodoItem, idx: number) => {
     const m = item.text.match(/^\[([^\]]{1,20})\]\s*(.+)$/);
@@ -67,11 +65,7 @@ function toggleExpand() {
 
 <template>
   <div class="todo-box" :class="{ 'todo-frameless': frameless, 'todo-all-done': allDone }">
-    <div
-      class="todo-head"
-      :class="{ clickable: collapsible }"
-      @click="toggleExpand"
-    >
+    <div class="todo-head" :class="{ clickable: collapsible }" @click="toggleExpand">
       <div class="todo-head-left">
         <svg class="todo-ring" viewBox="0 0 18 18" width="18" height="18" aria-hidden="true">
           <circle
@@ -130,11 +124,7 @@ function toggleExpand() {
       />
     </div>
 
-    <div
-      v-if="!collapsible || expanded"
-      class="todo-list"
-      :style="{ maxHeight: maxListHeight }"
-    >
+    <div v-if="!collapsible || expanded" class="todo-list" :style="{ maxHeight: maxListHeight }">
       <div
         v-for="(item, idx) in displayItems"
         :key="idx"
@@ -171,14 +161,7 @@ function toggleExpand() {
           </svg>
           <!-- Pending: clean hollow circle -->
           <svg v-else viewBox="0 0 16 16" width="15" height="15">
-            <circle
-              cx="8"
-              cy="8"
-              r="6.5"
-              fill="none"
-              stroke="var(--border)"
-              stroke-width="1.5"
-            />
+            <circle cx="8" cy="8" r="6.5" fill="none" stroke="var(--border)" stroke-width="1.5" />
           </svg>
         </span>
 

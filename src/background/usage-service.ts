@@ -196,10 +196,14 @@ export function createUsageService(deps: UsageServiceDeps) {
       }
 
       // 2. Fallback when no Gemini tab is open at all
-      const data = await fetchUsageQuotaRemote(effectivePrefix, deps.getSignature(), async (newSig) => {
-        deps.setSignature(newSig);
-        await saveUsageSignature(newSig);
-      });
+      const data = await fetchUsageQuotaRemote(
+        effectivePrefix,
+        deps.getSignature(),
+        async (newSig) => {
+          deps.setSignature(newSig);
+          await saveUsageSignature(newSig);
+        }
+      );
       deps.usage.data = data;
       await saveUsageCache(data);
     } catch (err) {
@@ -209,7 +213,6 @@ export function createUsageService(deps: UsageServiceDeps) {
       deps.onChange();
     }
   }
-
 
   return { refreshUsageQuota, findGeminiTabs };
 }

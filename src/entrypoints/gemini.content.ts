@@ -13,17 +13,16 @@ import {
   updateNetworkTps,
 } from '../adapters/gemini-dom';
 import { installThinkingLevelGuard } from '../adapters/thinking-guard';
-import { markMainBridgeSeen, markNetworkTelemetrySeen, runDomHealthCheck } from '../adapters/health';
+import {
+  markMainBridgeSeen,
+  markNetworkTelemetrySeen,
+  runDomHealthCheck,
+} from '../adapters/health';
 import { parseUsageResponse } from '../adapters/usage-api';
 import FloatingOverlay from '../components/FloatingOverlay.vue';
 import baseStyleCss from './sidepanel/style.css?inline';
 import overlayStyleCss from '../components/overlay.css?inline';
-import {
-  AgentConfig,
-  BgToContentCommand,
-  ContentToBgMessage,
-  DEFAULT_CONFIG,
-} from '../core/types';
+import { AgentConfig, BgToContentCommand, ContentToBgMessage, DEFAULT_CONFIG } from '../core/types';
 import { loadConfig } from '../storage/store';
 
 export default defineContentScript({
@@ -176,7 +175,11 @@ export default defineContentScript({
         if (cb) cb(data.payload);
       } else if (data.kind === 'CONTEXT_TELEMETRY' && data.payload) {
         const p = data.payload;
-        updateNetworkContext(String(p.pathname || location.pathname), Number(p.tokens) || 0, Number(p.turns) || 0);
+        updateNetworkContext(
+          String(p.pathname || location.pathname),
+          Number(p.tokens) || 0,
+          Number(p.turns) || 0
+        );
       } else if (data.kind === 'TPS_UPDATE' && data.payload) {
         updateNetworkTps(data.payload);
         const now = Date.now();
@@ -310,9 +313,11 @@ export default defineContentScript({
 
     // Mount when the page is idle so the overlay never competes with Gemini's own startup work
     // (the drawer itself is only rendered on demand via v-if when expanded).
-    const ric = (window as Window & {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-    }).requestIdleCallback;
+    const ric = (
+      window as Window & {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      }
+    ).requestIdleCallback;
     if (typeof ric === 'function') {
       ric(() => mountFloatingOverlay(), { timeout: 2000 });
     } else {

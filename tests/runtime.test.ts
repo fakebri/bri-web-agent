@@ -124,7 +124,9 @@ describe('runtime state survives service-worker restarts', () => {
     assert.equal(s.lastAutoAllowed, null);
     assert.equal(s.lastStallReloadAt, 0);
     // Round-trips through storage (structured clone / JSON)
-    const restored = JSON.parse(JSON.stringify({ ...s, pausedByPathSwitch: true, lastAutoAllowed: { id: 'x', at: 1 } }));
+    const restored = JSON.parse(
+      JSON.stringify({ ...s, pausedByPathSwitch: true, lastAutoAllowed: { id: 'x', at: 1 } })
+    );
     assert.equal(restored.pausedByPathSwitch, true);
     assert.deepEqual(restored.lastAutoAllowed, { id: 'x', at: 1 });
   });

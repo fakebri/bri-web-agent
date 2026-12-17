@@ -137,15 +137,17 @@ export default defineBackground(() => {
   function initOnce(): Promise<void> {
     if (!initPromise) {
       initPromise = (async () => {
-        const [cfg, thinkPref, prefix, sig, cachedUsage, intervalMs, savedMcps] = await Promise.all([
-          loadConfig(),
-          loadThinkingPref(),
-          loadWizPrefix(),
-          loadUsageSignature(),
-          loadUsageCache(),
-          loadUsageIntervalMs(),
-          loadAvailableMcps(),
-        ]);
+        const [cfg, thinkPref, prefix, sig, cachedUsage, intervalMs, savedMcps] = await Promise.all(
+          [
+            loadConfig(),
+            loadThinkingPref(),
+            loadWizPrefix(),
+            loadUsageSignature(),
+            loadUsageCache(),
+            loadUsageIntervalMs(),
+            loadAvailableMcps(),
+          ]
+        );
         config = cfg;
         thinking = thinkPref;
         wizPrefix = prefix;
@@ -249,7 +251,10 @@ export default defineBackground(() => {
     return config;
   }
 
-  async function sendTabCommand<T = any>(tabId: number, cmd: BgToContentCommand): Promise<T | null> {
+  async function sendTabCommand<T = any>(
+    tabId: number,
+    cmd: BgToContentCommand
+  ): Promise<T | null> {
     try {
       return (await chrome.tabs.sendMessage(tabId, cmd)) as T;
     } catch {
@@ -443,7 +448,12 @@ export default defineBackground(() => {
 
       const obs = await sendTabCommand<DomObservation>(session.tabId, { type: 'CMD_GET_OBS' });
       if (!obs) {
-        stopSession(session, 'paused', '无法连接到 Gemini 页面，请确认标签页未关闭或刷新页面', true);
+        stopSession(
+          session,
+          'paused',
+          '无法连接到 Gemini 页面，请确认标签页未关闭或刷新页面',
+          true
+        );
         return;
       }
 
@@ -498,7 +508,11 @@ export default defineBackground(() => {
         const errCode = sendRes?.error || '发送指令失败';
         if (errCode === 'INPUT_NOT_EMPTY') {
           session.currentRound = Math.max(0, session.currentRound - 1);
-          stopSession(session, 'paused', '检测到输入框有未发送内容，已暂停自动续跑（避免覆盖草稿）');
+          stopSession(
+            session,
+            'paused',
+            '检测到输入框有未发送内容，已暂停自动续跑（避免覆盖草稿）'
+          );
         } else {
           session.consecutiveFailures += 1;
           pushLog(session, `发送失败 (${session.consecutiveFailures}/2): ${errCode}`, 'error');
@@ -523,7 +537,9 @@ export default defineBackground(() => {
   async function processObservation(tabId: number, obs: DomObservation) {
     const session = getOrCreateSession(tabId, obs.url, obs.title);
     const config = cfgOf(session);
-    const pathChanged = Boolean(session.pathname && obs.pathname && session.pathname !== obs.pathname);
+    const pathChanged = Boolean(
+      session.pathname && obs.pathname && session.pathname !== obs.pathname
+    );
     const prevContextTokens = session.contextTokens || 0;
     const nextContextTokens = obs.contextTokens || 0;
 
@@ -960,7 +976,7 @@ export default defineBackground(() => {
       config.planFirstMode &&
       Boolean(
         obs.latestResponseText &&
-          checkKeywordMatch(obs.latestResponseText, config.planPauseKeyword, config)
+        checkKeywordMatch(obs.latestResponseText, config.planPauseKeyword, config)
       );
     session.planApproved = !config.planFirstMode || takeoverAfterPlan;
     session.pendingApproval = null;
@@ -977,7 +993,10 @@ export default defineBackground(() => {
       ].filter(Boolean);
       const label = modes.length > 0 ? `发送初始目标（${modes.join(' + ')}）` : '发送初始目标';
       await triggerNextRound(session, buildStartPrompt(config), label);
-    } else if (obs.isGenerating || (config.waitForSubagents && (obs.runningSubagentsCount || 0) > 0)) {
+    } else if (
+      obs.isGenerating ||
+      (config.waitForSubagents && (obs.runningSubagentsCount || 0) > 0)
+    ) {
       session.currentRound = 1;
       session.runningSubagentsCount = obs.runningSubagentsCount || 0;
       session.status = 'waiting_gen';
@@ -1115,7 +1134,12 @@ export default defineBackground(() => {
       const fetchedAt = usage.data?.fetchedAt || 0;
       items.push(
         usage.error
-          ? { id: 'usage_api', label: '额度接口', level: 'fail', detail: `最近一次失败：${usage.error}` }
+          ? {
+              id: 'usage_api',
+              label: '额度接口',
+              level: 'fail',
+              detail: `最近一次失败：${usage.error}`,
+            }
           : fetchedAt
             ? {
                 id: 'usage_api',
@@ -1336,7 +1360,8 @@ export default defineBackground(() => {
       return { ok: true };
     },
     PANEL_DISCOVER_MCPS: async (msg) => {
-      let targetTabId: number | undefined = msg.tabId ?? activeTabId ?? sessions.keys().next().value;
+      let targetTabId: number | undefined =
+        msg.tabId ?? activeTabId ?? sessions.keys().next().value;
       if (!targetTabId) {
         try {
           const tabs = await chrome.tabs.query({ url: 'https://gemini.google.com/*' });
@@ -1403,8 +1428,7 @@ export default defineBackground(() => {
         // --- From Side Panel / Overlay: typed handler map (see panelHandlers) ---
         if (typeof msg.type === 'string' && msg.type.startsWith('PANEL_')) {
           const handler = panelHandlers[msg.type as PanelMsgType] as
-            | ((m: PanelToBgMessage) => Promise<unknown>)
-            | undefined;
+            ((m: PanelToBgMessage) => Promise<unknown>) | undefined;
           if (handler) sendResponse(await handler(msg as PanelToBgMessage));
           return;
         }
@@ -1431,7 +1455,12 @@ export default defineBackground(() => {
         });
 
       // Keep message channel open for panel RPCs
-      if (msg && typeof msg === 'object' && typeof msg.type === 'string' && msg.type.startsWith('PANEL_')) {
+      if (
+        msg &&
+        typeof msg === 'object' &&
+        typeof msg.type === 'string' &&
+        msg.type.startsWith('PANEL_')
+      ) {
         return true;
       }
       return false;
@@ -1512,7 +1541,12 @@ export default defineBackground(() => {
                 await chrome.tabs.reload(s.tabId);
               } catch {}
             } else {
-              stopSession(s, 'paused', '看门狗告警：页面持续失联/卡死且自动刷新未恢复，已暂停', true);
+              stopSession(
+                s,
+                'paused',
+                '看门狗告警：页面持续失联/卡死且自动刷新未恢复，已暂停',
+                true
+              );
             }
           }
         }).catch(() => {});

@@ -155,10 +155,12 @@ const advancedSummary = computed(() => {
       "
     >
       <template v-if="config.planFirstMode">
-        自动包裹：首轮只读出方案 → 输出 <code>{{ quickPlanToken }}</code> 弹窗等你确认 → 确认后执行，完工输出 <code>{{ quickDoneToken }}</code>
+        自动包裹：首轮只读出方案 → 输出 <code>{{ quickPlanToken }}</code> 弹窗等你确认 →
+        确认后执行，完工输出 <code>{{ quickDoneToken }}</code>
       </template>
       <template v-else>
-        自动包裹：直接推进目标，全部完成后自动要求输出 <code>{{ quickDoneToken }}</code>（无需手写标记）
+        自动包裹：直接推进目标，全部完成后自动要求输出
+        <code>{{ quickDoneToken }}</code>（无需手写标记）
       </template>
     </div>
   </div>
@@ -241,11 +243,7 @@ const advancedSummary = computed(() => {
       <template v-else-if="config.orchestratorMode === 'template_pool'">
         <div class="orch-bar-head">
           <span class="orch-hint">主 Agent 从以下模板池按需挑选并套用规范：</span>
-          <button
-            type="button"
-            class="text-action-btn"
-            @click="templatesOpen = !templatesOpen"
-          >
+          <button type="button" class="text-action-btn" @click="templatesOpen = !templatesOpen">
             管理模板 {{ templatesOpen ? '▴' : '▾' }}
           </button>
         </div>
@@ -297,11 +295,7 @@ const advancedSummary = computed(() => {
           <span class="orch-hint">
             已选 {{ pinnedIds.length }}/{{ templates.length }} 个子 Agent（点击多选）：
           </span>
-          <button
-            type="button"
-            class="text-action-btn"
-            @click="templatesOpen = !templatesOpen"
-          >
+          <button type="button" class="text-action-btn" @click="templatesOpen = !templatesOpen">
             管理模板 {{ templatesOpen ? '▴' : '▾' }}
           </button>
         </div>
@@ -324,25 +318,20 @@ const advancedSummary = computed(() => {
           </button>
         </div>
 
-        <div
-          v-if="pinnedIds.length === 0"
-          class="orch-hint"
-          style="color: var(--warn)"
-        >
+        <div v-if="pinnedIds.length === 0" class="orch-hint" style="color: var(--warn)">
           未勾选任何角色，启动时将自动回退为全部模板。
         </div>
       </template>
 
       <!-- Collapsible Subagent Template Editor -->
       <div
-        v-if="templatesOpen && (config.orchestratorMode === 'template_pool' || config.orchestratorMode === 'pinned')"
+        v-if="
+          templatesOpen &&
+          (config.orchestratorMode === 'template_pool' || config.orchestratorMode === 'pinned')
+        "
         class="orch-tpl-manager"
       >
-        <div
-          v-for="tpl in templates"
-          :key="tpl.id"
-          class="orch-tpl-item"
-        >
+        <div v-for="tpl in templates" :key="tpl.id" class="orch-tpl-item">
           <div
             class="orch-tpl-head"
             @click="editingTplId = editingTplId === tpl.id ? null : tpl.id"
@@ -466,7 +455,12 @@ const advancedSummary = computed(() => {
         </div>
 
         <div class="orch-tpl-actions">
-          <button type="button" class="btn btn-ghost" style="padding: 4px 9px; font-size: 11px" @click="addCustomTemplate">
+          <button
+            type="button"
+            class="btn btn-ghost"
+            style="padding: 4px 9px; font-size: 11px"
+            @click="addCustomTemplate"
+          >
             + 新增模板
           </button>
           <button type="button" class="text-action-btn" @click="resetDefaultTemplates">
@@ -555,7 +549,10 @@ const advancedSummary = computed(() => {
             class="input"
             :value="config.maxRounds"
             @input="
-              setField('maxRounds', Math.max(0, Number(($event.target as HTMLInputElement).value) || 0))
+              setField(
+                'maxRounds',
+                Math.max(0, Number(($event.target as HTMLInputElement).value) || 0)
+              )
             "
           />
         </div>
@@ -568,7 +565,10 @@ const advancedSummary = computed(() => {
             class="input"
             :value="config.cooldownSec"
             @input="
-              setField('cooldownSec', Math.max(1, Number(($event.target as HTMLInputElement).value) || 4))
+              setField(
+                'cooldownSec',
+                Math.max(1, Number(($event.target as HTMLInputElement).value) || 4)
+              )
             "
           />
         </div>

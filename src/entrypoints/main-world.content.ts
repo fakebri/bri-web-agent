@@ -261,7 +261,10 @@ export default defineContentScript({
             if (v) inspectJspbHeaderValue(v);
           } else if (Array.isArray(h)) {
             for (const pair of h) {
-              if (Array.isArray(pair) && String(pair[0]).toLowerCase() === 'x-goog-ext-525001261-jspb') {
+              if (
+                Array.isArray(pair) &&
+                String(pair[0]).toLowerCase() === 'x-goog-ext-525001261-jspb'
+              ) {
                 inspectJspbHeaderValue(pair[1]);
               }
             }
@@ -277,8 +280,10 @@ export default defineContentScript({
     }
 
     // ==================== 2.5. Network Context & Live TPS Telemetry ====================
-    const URL_OR_DATA_RE = /^(https?:\/\/|\/\/[a-z0-9.-]+\/|\/_\/BardChatUi\/|data:[a-z0-9/+.-]+;base64,)/i;
-    const OPAQUE_ID_RE = /^(?:(?:c|r|rc|boq)_[A-Za-z0-9_-]{6,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[A-Z0-9_]{3,48}|(?:zh|en)(?:-[A-Z]{2})?|wrb\.fr)$/i;
+    const URL_OR_DATA_RE =
+      /^(https?:\/\/|\/\/[a-z0-9.-]+\/|\/_\/BardChatUi\/|data:[a-z0-9/+.-]+;base64,)/i;
+    const OPAQUE_ID_RE =
+      /^(?:(?:c|r|rc|boq)_[A-Za-z0-9_-]{6,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[A-Z0-9_]{3,48}|(?:zh|en)(?:-[A-Z]{2})?|wrb\.fr)$/i;
     const BASE64_BLOB_RE = /^[A-Za-z0-9+/=_-]{28,}$/;
 
     function estimateCleanTokens(text: string): number {
@@ -442,10 +447,7 @@ export default defineContentScript({
       if (url.includes('hNvQHb')) return true;
       if (typeof body === 'string' && body.includes('hNvQHb')) return true;
       if (body instanceof URLSearchParams && body.toString().includes('hNvQHb')) return true;
-      if (
-        url.includes('/_/BardChatUi/graphql/') &&
-        !url.includes('executeQuery')
-      ) {
+      if (url.includes('/_/BardChatUi/graphql/') && !url.includes('executeQuery')) {
         return true;
       }
       return false;
@@ -625,7 +627,8 @@ export default defineContentScript({
     if (typeof origFetch === 'function') {
       window.fetch = async function (input: RequestInfo | URL, init?: RequestInit) {
         inspectFetchHeaders(input, init);
-        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url || '';
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url || '';
         const body = init?.body;
         const reqPathname = location.pathname;
         const res = await origFetch.apply(this, arguments as any);
@@ -707,7 +710,10 @@ export default defineContentScript({
         XMLHttpRequest,
         { url: string; isTarget: boolean; patchedText: string | null; rawCached: string | null }
       >();
-      const listenerMap = new WeakMap<XMLHttpRequest, WeakMap<EventListenerOrEventListenerObject, any>>();
+      const listenerMap = new WeakMap<
+        XMLHttpRequest,
+        WeakMap<EventListenerOrEventListenerObject, any>
+      >();
 
       XHRProto.setRequestHeader = function (name: string, value: string) {
         if (typeof name === 'string' && name.toLowerCase() === 'x-goog-ext-525001261-jspb') {
@@ -764,7 +770,11 @@ export default defineContentScript({
             } else if (isHistoryEndpoint(state.url, body)) {
               origAddEventListener.call(xhr, 'load', () => {
                 try {
-                  if (xhr.status >= 200 && xhr.status < 300 && (xhr.responseType === '' || xhr.responseType === 'text')) {
+                  if (
+                    xhr.status >= 200 &&
+                    xhr.status < 300 &&
+                    (xhr.responseType === '' || xhr.responseType === 'text')
+                  ) {
                     const txt = origResponseTextDesc?.get ? origResponseTextDesc.get.call(xhr) : '';
                     if (txt) processHistoryResponse(txt, reqPathname);
                   }
@@ -895,23 +905,26 @@ export default defineContentScript({
       token: string,
       querySignature: string
     ): Promise<Response> {
-      return origFetch(`${cleanPrefix}/_/BardChatUi/graphql/schemas/GEMINI_WEB_GRAPHQL/executeQuery`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-          'X-Framework-XSRF-Token': token,
-        },
-        body: JSON.stringify({
-          querySignature,
-          variables: {
-            includeUsageLimits: true,
-            g1Request: { entrypoints: ['GEMINI_USAGE_SETTINGS_UPGRADE_BANNER'] },
-            workspaceRequest: { recommendationsForSurfaceRequests: [] },
+      return origFetch(
+        `${cleanPrefix}/_/BardChatUi/graphql/schemas/GEMINI_WEB_GRAPHQL/executeQuery`,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+            'X-Framework-XSRF-Token': token,
           },
-        }),
-      });
+          body: JSON.stringify({
+            querySignature,
+            variables: {
+              includeUsageLimits: true,
+              g1Request: { entrypoints: ['GEMINI_USAGE_SETTINGS_UPGRADE_BANNER'] },
+              workspaceRequest: { recommendationsForSurfaceRequests: [] },
+            },
+          }),
+        }
+      );
     }
 
     window.addEventListener('message', (event) => {

@@ -40,7 +40,14 @@ const {
 <template>
   <div style="padding: 12px; max-width: 520px; margin: 0 auto">
     <!-- Top Header -->
-    <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px">
+    <div
+      style="
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 10px;
+      "
+    >
       <div style="display: flex; align-items: center; gap: 8px">
         <span
           class="dot"
@@ -228,7 +235,11 @@ const {
           </button>
         </template>
 
-        <template v-else-if="currentSession.status === 'pending_plan' || currentSession.status === 'pending_review'">
+        <template
+          v-else-if="
+            currentSession.status === 'pending_plan' || currentSession.status === 'pending_review'
+          "
+        >
           <button
             class="btn btn-danger"
             style="flex: 1"
@@ -254,7 +265,9 @@ const {
     <ReviewPanel
       v-if="currentSession"
       :session="currentSession"
-      @set-steering="(text) => sendBg({ type: 'PANEL_SET_STEERING', tabId: currentSession!.tabId, text })"
+      @set-steering="
+        (text) => sendBg({ type: 'PANEL_SET_STEERING', tabId: currentSession!.tabId, text })
+      "
       @plan-decision="
         (decision, feedback) =>
           sendBg({

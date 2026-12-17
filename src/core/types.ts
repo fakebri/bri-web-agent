@@ -186,6 +186,15 @@ export interface LogEntry {
   msg: string;
 }
 
+export type TimelineKind = 'send' | 'settle' | 'stop' | 'approval' | 'watchdog' | 'handoff';
+
+export interface TimelineEvent {
+  ts: number;
+  round: number;
+  kind: TimelineKind;
+  text: string;
+}
+
 export interface TodoItem {
   text: string;
   done: boolean;
@@ -253,6 +262,7 @@ export interface TabSessionState {
   tps: TpsMetrics;
   lastUpdatedAt: number;
   logs: LogEntry[];
+  timeline?: TimelineEvent[];
 }
 
 export interface UsagePool {

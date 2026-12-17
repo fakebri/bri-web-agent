@@ -57,6 +57,7 @@ export function toLiteSessionView(s: TabSessionState): TabSessionState {
     ...v,
     lastModelText: '',
     logs: [],
+    timeline: [],
     tps: { ...v.tps, samples: [] },
     todoProgress: v.todoProgress
       ? { done: v.todoProgress.done, total: v.todoProgress.total, items: [] }

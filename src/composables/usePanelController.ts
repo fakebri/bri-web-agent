@@ -8,6 +8,7 @@ import {
   type TabSessionState,
 } from '../core/types';
 import { resolveSessionConfig } from '../core/state-machine';
+import { buildGoalReportMarkdown, buildReportFilename } from '../core/report';
 import type { SnapshotPatch } from '../background/snapshot-hub';
 
 export const TIER_MAP: Record<string, string> = {
@@ -424,6 +425,21 @@ export function usePanelController(options?: UsePanelControllerOptions) {
     }
   }
 
+  function onExportReport() {
+    const s = currentSession.value;
+    if (!s) return;
+    const md = buildGoalReportMarkdown(s, snapshot.value.config);
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = buildReportFilename(s.tabId);
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   return {
     snapshot,
     manualTabId,
@@ -433,6 +449,7 @@ export function usePanelController(options?: UsePanelControllerOptions) {
     healthRunning,
     healthError,
     onRunHealthCheck,
+    onExportReport,
     sessionList,
     selectedTabId,
     currentSession,

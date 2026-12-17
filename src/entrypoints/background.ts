@@ -26,6 +26,7 @@ import {
   isConversationPathCompatible,
   isEmergencyStoppable,
   pushLog,
+  pushTimeline,
   resolveSessionConfig,
   snapshotGoalSpec,
 } from '../core/state-machine';
@@ -402,6 +403,7 @@ export default defineBackground(() => {
       reason,
       status === 'completed' ? 'ok' : status === 'stopped' ? 'error' : 'warn'
     );
+    pushTimeline(session, 'stop', `[${status}] ${reason}`);
     if (notify) {
       const titleMap: Partial<Record<TabSessionState['status'], string>> = {
         completed: 'Gemini Agent 已完成',
@@ -557,6 +559,7 @@ export default defineBackground(() => {
         return false;
       } else {
         session.consecutiveFailures = 0;
+        pushTimeline(session, 'send', `${label}：${promptText}`);
         if (sendRes.pickedMcps && sendRes.pickedMcps.length > 0) {
           pushLog(session, `已自动挂载 @MCP：${sendRes.pickedMcps.join(', ')}`, 'info');
         }
@@ -665,6 +668,11 @@ export default defineBackground(() => {
               session,
               `${isRunning ? '自动放行' : '全局自动放行'}工具「${prompt.toolName.slice(0, 40)}」(${evalRes.matchedRule})`,
               'ok'
+            );
+            pushTimeline(
+              session,
+              'approval',
+              `自动放行 ${prompt.toolName} (${evalRes.matchedRule})`
             );
             session.pendingApproval = null;
             if (isRunning) {
@@ -865,6 +873,7 @@ export default defineBackground(() => {
             `看门狗捕获「${reason}」（已持续 ${stalledSec}s），自动刷新页面恢复 (${session.consecutiveRetries}/${maxReloads})…`,
             'warn'
           );
+          pushTimeline(session, 'watchdog', `${reason} ${stalledSec}s，自动刷新恢复`);
           broadcastSnapshot(true, true);
           try {
             await chrome.tabs.reload(tabId);
@@ -924,6 +933,7 @@ export default defineBackground(() => {
           }
           enterCooldown(session, 6);
           pushLog(session, '已生成上下文交接摘要，正在新对话中准备续跑（6 秒后注入）…', 'ok');
+          pushTimeline(session, 'handoff', '已生成交接摘要并打开新对话');
           broadcastSnapshot(true, true);
           return;
         }
@@ -992,6 +1002,7 @@ export default defineBackground(() => {
             session.consecutiveLoopHits = 0;
             session.contextTokens = 0;
             pushLog(session, `上下文自动交接完成（第 ${session.handoffCount} 次）`, 'ok');
+            pushTimeline(session, 'handoff', `新对话注入摘要完成（第 ${session.handoffCount} 次）`);
             broadcastSnapshot(true, true);
           }
         } else if (nextKind === 'verification') {
@@ -1069,6 +1080,7 @@ export default defineBackground(() => {
     session.handoffStage = null;
     session.handoffSummary = '';
     session.handoffCount = 0;
+    session.timeline = [];
     session.consecutiveFailures = 0;
     session.consecutiveRetries = 0;
     session.consecutiveLoopHits = 0;
@@ -1346,6 +1358,13 @@ export default defineBackground(() => {
               : `人工放行一次：${toolName}`,
             'ok'
           );
+          pushTimeline(
+            s,
+            'approval',
+            msg.decision === 'allow_session'
+              ? `人工放行（会话白名单）${allowLabel}`
+              : `人工放行一次 ${toolName}`
+          );
         } else {
           pushLog(s, '未找到页面上的允许按钮（可能已被手动处理）', 'warn');
         }
@@ -1353,6 +1372,7 @@ export default defineBackground(() => {
         await sendTabCommand(msg.tabId, { type: 'CMD_CLICK_APPROVAL', decision: 'deny' });
         s.lastAutoAllowed = { id: promptId, at: Date.now() };
         s.pendingApproval = null;
+        pushTimeline(s, 'approval', `人工拒绝 ${toolName}`);
         if (wasGoalWaiting) {
           if (msg.denyFeedback?.trim()) {
             s.steeringQueue = `【人工拒绝了工具「${toolName}」】原因：${msg.denyFeedback.trim()}。请换一种安全方式继续。`;

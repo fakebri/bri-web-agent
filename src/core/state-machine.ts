@@ -7,6 +7,7 @@ import {
   type LogEntry,
   type SubagentTemplate,
   type TabSessionState,
+  type TimelineKind,
   type TodoItem,
   type TodoProgress,
   type UsageData,
@@ -184,6 +185,7 @@ export function createInitialSession(tabId: number, url = '', title = ''): TabSe
     },
     lastUpdatedAt: Date.now(),
     logs: [],
+    timeline: [],
   };
 }
 
@@ -201,6 +203,32 @@ export function pushLog(
     session.logs.length = 60;
   }
   session.lastUpdatedAt = Date.now();
+}
+
+const MAX_TIMELINE_EVENTS = 200;
+const MAX_TIMELINE_TEXT = 200;
+
+export function pushTimeline(
+  session: TabSessionState,
+  kind: TimelineKind,
+  text: string,
+  now = Date.now()
+): void {
+  if (!Array.isArray(session.timeline)) {
+    session.timeline = [];
+  }
+  const clean = (text || '').replace(/\s+/g, ' ').trim();
+  const clipped =
+    clean.length > MAX_TIMELINE_TEXT ? `${clean.slice(0, MAX_TIMELINE_TEXT)}…` : clean;
+  session.timeline.push({
+    ts: now,
+    round: session.currentRound || 0,
+    kind,
+    text: clipped,
+  });
+  if (session.timeline.length > MAX_TIMELINE_EVENTS) {
+    session.timeline.splice(0, session.timeline.length - MAX_TIMELINE_EVENTS);
+  }
 }
 
 export function getPrimaryKeyword(config: AgentConfig): string {

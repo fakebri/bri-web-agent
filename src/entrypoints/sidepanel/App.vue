@@ -32,6 +32,7 @@ const {
   healthRunning,
   healthError,
   onRunHealthCheck,
+  onExportReport,
 } = usePanelController({
   autoReconnect: true,
   emptySessionHint: '请先打开任意 https://gemini.google.com/ 页面',
@@ -311,7 +312,9 @@ const {
     <LogViewer
       v-if="currentSession"
       :logs="currentSession.logs"
+      :can-export="true"
       @clear="sendBg({ type: 'PANEL_CLEAR_LOGS', tabId: currentSession!.tabId })"
+      @export-report="onExportReport"
     />
 
     <!-- Page health self-check -->

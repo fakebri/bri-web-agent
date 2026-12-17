@@ -4,10 +4,12 @@ import type { LogEntry } from '../core/types';
 
 defineProps<{
   logs: LogEntry[];
+  canExport?: boolean;
 }>();
 
 const emit = defineEmits<{
   clear: [];
+  exportReport: [];
 }>();
 
 const expanded = ref(false);
@@ -28,14 +30,25 @@ function levelColor(level: LogEntry['level']): string {
       @click="expanded = !expanded"
     >
       <span>运行日志 ({{ logs.length }}) {{ expanded ? '▴' : '▾' }}</span>
-      <button
-        v-if="logs.length > 0"
-        type="button"
-        class="text-action-btn"
-        @click.stop="emit('clear')"
-      >
-        清空
-      </button>
+      <span style="display: flex; align-items: center; gap: 8px">
+        <button
+          v-if="canExport"
+          type="button"
+          class="text-action-btn"
+          title="导出当前 Goal 的 Markdown 执行报告（含时间线、待办与日志）"
+          @click.stop="emit('exportReport')"
+        >
+          导出报告
+        </button>
+        <button
+          v-if="logs.length > 0"
+          type="button"
+          class="text-action-btn"
+          @click.stop="emit('clear')"
+        >
+          清空
+        </button>
+      </span>
     </div>
 
     <div

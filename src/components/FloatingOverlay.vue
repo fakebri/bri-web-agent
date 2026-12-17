@@ -44,6 +44,7 @@ const {
   healthRunning,
   healthError,
   onRunHealthCheck,
+  onExportReport,
 } = usePanelController({
   autoReconnect: true,
   emptySessionHint: '等待页面连接…',
@@ -1064,7 +1065,9 @@ function closeCard() {
         <LogViewer
           v-if="currentSession"
           :logs="currentSession.logs"
+          :can-export="true"
           @clear="sendBg({ type: 'PANEL_CLEAR_LOGS', tabId: currentSession!.tabId })"
+          @export-report="onExportReport"
         />
       </template>
 

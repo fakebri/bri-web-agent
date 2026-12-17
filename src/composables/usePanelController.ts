@@ -8,6 +8,7 @@ import {
   type TabSessionState,
 } from '../core/types';
 import { resolveSessionConfig } from '../core/state-machine';
+import { shouldShowGoalQueue } from '../core/goal-queue';
 import { buildGoalReportMarkdown, buildReportFilename } from '../core/report';
 import type { SnapshotPatch } from '../background/snapshot-hub';
 
@@ -197,7 +198,7 @@ export function usePanelController(options?: UsePanelControllerOptions) {
     return chrome.runtime.sendMessage(msg).catch(() => undefined);
   }
 
-  function flushPendingConfig() {
+  async function flushPendingConfig(): Promise<void> {
     if (configDebounceTimer !== null) {
       window.clearTimeout(configDebounceTimer);
       configDebounceTimer = null;
@@ -206,7 +207,12 @@ export function usePanelController(options?: UsePanelControllerOptions) {
     const patch = { ...pendingConfigPatch };
     pendingConfigPatch = {};
     localConfigLockUntil = Math.max(localConfigLockUntil, Date.now() + IMMEDIATE_EDIT_LOCK_MS);
-    void sendBg({ type: 'PANEL_UPDATE_CONFIG', patch });
+    await sendBg({ type: 'PANEL_UPDATE_CONFIG', patch });
+  }
+
+  async function onStartGoal(tabId: number): Promise<void> {
+    await flushPendingConfig();
+    await sendBg({ type: 'PANEL_START_GOAL', tabId });
   }
 
   function onUpdateConfig(patch: Partial<AgentConfig>, immediate?: boolean) {
@@ -327,6 +333,10 @@ export function usePanelController(options?: UsePanelControllerOptions) {
       st === 'waiting_quota'
     );
   });
+
+  const showGoalQueue = computed<boolean>(() =>
+    shouldShowGoalQueue(currentSession.value?.status, snapshot.value.goalQueue?.length ?? 0)
+  );
 
   const anyApprovalCount = computed<number>(
     () => sessionList.value.filter((s) => Boolean(s.pendingApproval)).length
@@ -454,12 +464,14 @@ export function usePanelController(options?: UsePanelControllerOptions) {
     selectedTabId,
     currentSession,
     isActiveSession,
+    showGoalQueue,
     anyApprovalCount,
     anyReviewCount,
     tierLabel,
     maxRoundsText,
     statusSummary,
     sendBg,
+    onStartGoal,
     onUpdateConfig,
     onSetThinking,
     onDiscoverMcps,

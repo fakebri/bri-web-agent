@@ -9,6 +9,11 @@ export const SELECTORS = {
   taskDomHints: [
     'remy-task-card',
     '.remy-task-card',
+    'remy-plan-pill',
+    '.remy-plan-pill',
+    'spark-thinking-steps',
+    '.spark-thinking-container',
+    'spark-waiting-for-user-banner',
     '.final-response-body',
     '.final-response-header',
     '.final-response-footer',

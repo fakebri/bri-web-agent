@@ -22,9 +22,11 @@ const {
   selectedTabId,
   currentSession,
   isActiveSession,
+  showGoalQueue,
   maxRoundsText,
   statusSummary,
   sendBg,
+  onStartGoal,
   onUpdateConfig,
   onSetThinking,
   onDiscoverMcps,
@@ -255,7 +257,7 @@ const {
           <button
             class="btn btn-primary"
             style="flex: 1"
-            @click="sendBg({ type: 'PANEL_START_GOAL', tabId: currentSession.tabId })"
+            @click="onStartGoal(currentSession.tabId)"
           >
             {{ currentSession.status === 'idle' ? '开始 Goal' : '重新开始 Goal' }}
           </button>
@@ -292,6 +294,7 @@ const {
 
     <!-- Goal Queue -->
     <GoalQueueCard
+      v-show="showGoalQueue"
       :queue="snapshot.goalQueue"
       :auto-run="snapshot.queueAutoRun"
       :can-start="Boolean(currentSession)"

@@ -1075,15 +1075,23 @@ export default defineBackground(() => {
     const session = getOrCreateSession(tabId, obs.url, obs.title);
     session.isTaskMode = obs.isTaskMode;
 
-    if (config.taskModeOnly && !obs.isTaskMode) {
+    if (!obs.isTaskMode) {
       const sw = await sendTabCommand<{ ok: boolean }>(tabId, { type: 'CMD_SWITCH_TASK_MODE' });
       if (sw?.ok) {
         pushLog(session, '已自动切换到「任务」模式', 'info');
         session.isTaskMode = true;
         await new Promise((r) => setTimeout(r, 350));
-      } else {
-        stopSession(session, 'paused', '当前不在「任务」模式，请先切换或关闭「仅任务模式」');
+      } else if (config.taskModeOnly) {
+        const msg =
+          '当前对话不是「任务」模式且无法切换，请新建任务模式对话后再启动 Goal（或关闭「仅任务模式」）';
+        stopSession(session, 'paused', msg);
+        notifyUser('Gemini Agent：当前不是任务模式', msg);
         return;
+      } else {
+        const warnMsg =
+          '提醒：当前对话不是「任务」模式（已有普通对话无法自动切换），已继续在普通对话中运行 Goal';
+        pushLog(session, warnMsg, 'warn');
+        notifyUser('Gemini Agent：非任务模式对话提醒', warnMsg);
       }
     }
 

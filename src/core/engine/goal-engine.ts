@@ -131,16 +131,22 @@ export function settleTurn(
     pushLog(session, '模型未按要求输出交接摘要标记，取消本次上下文交接并继续当前对话', 'warn');
   }
 
-  // a. Verified completion keyword (verification gate active)
-  if (session.verificationTriggered) {
+  const inUnapprovedPlanPhase = config.planFirstMode && !session.planApproved;
+
+  // a. Verified completion keyword (matches both when verificationTriggered is active and when
+  //    a prior intermediate subagent-wait / fix turn cleared verificationTriggered)
+  if (!inUnapprovedPlanPhase && config.verificationGate && config.verifiedKeyword.trim()) {
     const verifiedMatch = checkKeywordMatch(signalText, config.verifiedKeyword, config);
     if (verifiedMatch) {
+      session.verificationTriggered = false;
       return doneOrReview(
         config,
         `第 ${round} 轮通过强验证（命中 ${verifiedMatch}），等待你在侧边栏最终验收`,
         `第 ${round} 轮通过强验证（命中 ${verifiedMatch}），任务完成！`
       );
     }
+  }
+  if (session.verificationTriggered) {
     // No verified keyword -> keep fixing; a later stop keyword re-triggers verification
     session.verificationTriggered = false;
     pushLog(session, '模型未输出最终验收词，继续推进修复与验证', 'warn');
@@ -159,7 +165,6 @@ export function settleTurn(
   }
 
   // c. Stop keyword (ignored while a plan is still awaiting approval in plan-first mode)
-  const inUnapprovedPlanPhase = config.planFirstMode && !session.planApproved;
   const matchedKw = inUnapprovedPlanPhase
     ? null
     : checkKeywordMatch(signalText, config.stopKeywords, config);

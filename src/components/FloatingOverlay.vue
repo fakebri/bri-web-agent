@@ -31,12 +31,14 @@ const {
   selectedTabId,
   currentSession,
   isActiveSession,
+  showGoalQueue,
   anyApprovalCount,
   anyReviewCount,
   tierLabel,
   maxRoundsText,
   statusSummary,
   sendBg,
+  onStartGoal,
   onUpdateConfig,
   onSetThinking,
   onDiscoverMcps,
@@ -1012,7 +1014,7 @@ function closeCard() {
               type="button"
               class="btn btn-primary"
               style="flex: 1"
-              @click="sendBg({ type: 'PANEL_START_GOAL', tabId: currentSession.tabId })"
+              @click="onStartGoal(currentSession.tabId)"
             >
               {{ currentSession.status === 'idle' ? '开始 Goal' : '重新开始 Goal' }}
             </button>
@@ -1046,6 +1048,7 @@ function closeCard() {
         />
 
         <GoalQueueCard
+          v-show="showGoalQueue"
           :queue="snapshot.goalQueue"
           :auto-run="snapshot.queueAutoRun"
           :can-start="Boolean(currentSession)"

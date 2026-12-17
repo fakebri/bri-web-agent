@@ -1,7 +1,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { enqueueGoal, moveGoal, popNextGoal, removeGoal } from '../src/core/goal-queue';
+import {
+  enqueueGoal,
+  moveGoal,
+  popNextGoal,
+  removeGoal,
+  shouldShowGoalQueue,
+} from '../src/core/goal-queue';
+import type { AgentStatus } from '../src/core/types';
 
 describe('goal-queue: pure queue operations', () => {
   it('enqueues trimmed goals immutably and ignores empty input', () => {
@@ -61,5 +68,80 @@ describe('goal-queue: pure queue operations', () => {
       rest.map((g) => g.id),
       ['s']
     );
+  });
+});
+
+describe('shouldShowGoalQueue', () => {
+  const activeStatuses: readonly AgentStatus[] = [
+    'waiting_gen',
+    'cooldown',
+    'waiting_approval',
+    'waiting_quota',
+    'pending_plan',
+    'pending_review',
+    'paused',
+  ];
+
+  const inactiveStatuses: readonly (AgentStatus | null | undefined)[] = [
+    'idle',
+    'completed',
+    'stopped',
+    null,
+    undefined,
+  ];
+
+  it('returns true for all active statuses even when queue is empty or negative', () => {
+    for (const status of activeStatuses) {
+      assert.equal(
+        shouldShowGoalQueue(status, 0),
+        true,
+        `expected true for ${status} with queueLength=0`
+      );
+      assert.equal(
+        shouldShowGoalQueue(status, -1),
+        true,
+        `expected true for ${status} with queueLength=-1`
+      );
+      assert.equal(
+        shouldShowGoalQueue(status, 2),
+        true,
+        `expected true for ${status} with queueLength=2`
+      );
+    }
+  });
+
+  it('returns false for inactive, null, or undefined statuses when queueLength <= 0', () => {
+    for (const status of inactiveStatuses) {
+      assert.equal(
+        shouldShowGoalQueue(status, 0),
+        false,
+        `expected false for ${String(status)} with queueLength=0`
+      );
+      assert.equal(
+        shouldShowGoalQueue(status, -1),
+        false,
+        `expected false for ${String(status)} with queueLength=-1`
+      );
+      assert.equal(
+        shouldShowGoalQueue(status, Number.NaN),
+        false,
+        `expected false for ${String(status)} with queueLength=NaN`
+      );
+    }
+  });
+
+  it('returns true for inactive, null, or undefined statuses when queueLength > 0', () => {
+    for (const status of inactiveStatuses) {
+      assert.equal(
+        shouldShowGoalQueue(status, 1),
+        true,
+        `expected true for ${String(status)} with queueLength=1`
+      );
+      assert.equal(
+        shouldShowGoalQueue(status, 5),
+        true,
+        `expected true for ${String(status)} with queueLength=5`
+      );
+    }
   });
 });

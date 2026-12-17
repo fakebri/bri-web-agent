@@ -1,4 +1,25 @@
-import type { QueuedGoal } from './types';
+import type { AgentStatus, QueuedGoal } from './types';
+
+const GOAL_QUEUE_VISIBLE_BY_STATUS: Readonly<Record<AgentStatus, boolean>> = {
+  idle: false,
+  waiting_gen: true,
+  cooldown: true,
+  waiting_approval: true,
+  waiting_quota: true,
+  pending_plan: true,
+  pending_review: true,
+  paused: true,
+  completed: false,
+  stopped: false,
+};
+
+export function shouldShowGoalQueue(
+  status: AgentStatus | null | undefined,
+  queueLength: number
+): boolean {
+  if (queueLength > 0) return true;
+  return status != null && GOAL_QUEUE_VISIBLE_BY_STATUS[status] === true;
+}
 
 export function enqueueGoal(
   queue: readonly QueuedGoal[],

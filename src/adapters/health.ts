@@ -36,9 +36,12 @@ function ago(ts: number): string {
   return m < 60 ? `${m} 分钟前` : `${Math.round(m / 60)} 小时前`;
 }
 
-function firstMatching(selectors: string[]): string | null {
+function firstVisibleMatching(selectors: string[]): string | null {
   for (const sel of selectors) {
-    if (document.querySelector(sel)) return sel;
+    const nodes = document.querySelectorAll(sel);
+    for (const n of nodes) {
+      if (isVisible(n)) return sel;
+    }
   }
   return null;
 }
@@ -111,7 +114,7 @@ export function runDomHealthCheck(): HealthReport {
     modeBtn ? '已找到' : `未找到：${SELECTORS.modeMenuButton}（思考等级记忆可能失效）`
   );
 
-  const busy = firstMatching(SELECTORS.busyIndicators);
+  const busy = firstVisibleMatching(SELECTORS.busyIndicators);
   add('busy', '生成状态指示', 'ok', busy ? `当前命中 ${busy}` : '当前空闲');
 
   add(

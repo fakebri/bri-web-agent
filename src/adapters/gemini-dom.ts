@@ -578,7 +578,7 @@ export async function fillAndSendPrompt(
     return { ok: false, error: 'INPUT_NOT_EMPTY' };
   }
 
-  const mcpList = getNormalizedMcpList(mcpMention);
+  const mcpList = isInTaskMode() ? getNormalizedMcpList(mcpMention) : [];
   let bodyText = (text || '').trim();
   const docsHint = getFirstTurnProjectDocsHint(
     liveConfigGetter ? liveConfigGetter() : null,
@@ -773,7 +773,7 @@ export function installGlobalSendInterceptor(getConfig: () => AgentConfig | null
     const rawText = getEditorText(editor);
     if (!rawText) return;
 
-    const mcpList = getNormalizedMcpList(cfg.mcpMention);
+    const mcpList = isInTaskMode() ? getNormalizedMcpList(cfg.mcpMention) : [];
     const editorLower = rawText.toLowerCase();
     const missingMcps = mcpList.filter((name) => {
       const lower = name.toLowerCase();

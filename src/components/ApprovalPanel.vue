@@ -156,7 +156,12 @@ function addCustomMcp() {
   <!-- 2. Auto-Attach @ MCP Tools (Clean Pill Chips) -->
   <div class="card">
     <div class="section-title">
-      <span>自动附带 @ 工具</span>
+      <span
+        >自动附带 @ 工具
+        <span style="font-size: 10.5px; font-weight: 400; color: var(--muted)"
+          >（仅任务模式）</span
+        ></span
+      >
       <button
         type="button"
         class="text-action-btn"
@@ -210,7 +215,7 @@ function addCustomMcp() {
     <div class="setting-row setting-row-divider">
       <div class="setting-info">
         <span class="setting-label">自动点选 @ 下拉菜单</span>
-        <span class="setting-desc">手打、语音与 Goal 发送时全局生效</span>
+        <span class="setting-desc">仅任务模式生效（手打、语音与 Goal 发送时自动附带并点选）</span>
       </div>
       <button
         type="button"

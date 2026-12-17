@@ -80,6 +80,38 @@ describe('goal-engine: settleTurn completion paths', () => {
     assert.ok(s.logs.some((l) => l.msg.includes('未输出最终验收词')));
   });
 
+  it('standalone verified keyword still completes after an intermediate turn reset verificationTriggered', () => {
+    const c = cfg({ verificationGate: true, requireHumanReviewOnDone: true });
+    const s = session({ verificationTriggered: true });
+    // Intermediate turn (e.g. subagent dispatch or bug fix) clears verificationTriggered
+    const mid = settleTurn(s, c, uniq(1), uniq(1));
+    assert.equal(mid.kind, 'cooldown');
+    assert.equal(s.verificationTriggered, false);
+
+    // Subsequent turn outputs standalone [VERIFIED_DONE] -> must complete instead of looping
+    s.currentRound = 2;
+    const done = settleTurn(s, c, '独立验收通过\n[VERIFIED_DONE]', '独立验收通过\n[VERIFIED_DONE]');
+    assert.equal(done.kind === 'stop' && done.status, 'pending_review');
+  });
+
+  it('ignores verified keyword when verificationGate is off or plan is unapproved', () => {
+    const gateOff = settleTurn(
+      session({ verificationTriggered: false }),
+      cfg({ verificationGate: false, requireHumanReviewOnDone: false }),
+      'ok\n[VERIFIED_DONE]',
+      'ok\n[VERIFIED_DONE]'
+    );
+    assert.equal(gateOff.kind, 'cooldown');
+
+    const unapproved = settleTurn(
+      session({ planApproved: false, verificationTriggered: false }),
+      cfg({ planFirstMode: true, verificationGate: true }),
+      '调研中\n[VERIFIED_DONE]',
+      '调研中\n[VERIFIED_DONE]'
+    );
+    assert.equal(unapproved.kind, 'cooldown');
+  });
+
   it('completes directly when gates are off', () => {
     const c = cfg({ verificationGate: false, requireHumanReviewOnDone: false });
     const out = settleTurn(session(), c, 'ok\n[GOAL_DONE]', 'ok\n[GOAL_DONE]');

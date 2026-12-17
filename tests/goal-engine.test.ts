@@ -3,7 +3,15 @@ import assert from 'node:assert/strict';
 
 import { DEFAULT_CONFIG, type AgentConfig, type TabSessionState } from '../src/core/types';
 import { createInitialSession } from '../src/core/state-machine';
-import { isTurnFinished, pickNextPromptKind, settleTurn } from '../src/core/engine/goal-engine';
+import {
+  buildHandoffRequestPrompt,
+  buildHandoffResumePrompt,
+  extractHandoffSummary,
+  isTurnFinished,
+  pickNextPromptKind,
+  settleTurn,
+  shouldRequestHandoff,
+} from '../src/core/engine/goal-engine';
 
 function cfg(overrides: Partial<AgentConfig> = {}): AgentConfig {
   return { ...DEFAULT_CONFIG, ...overrides };
@@ -161,5 +169,83 @@ describe('goal-engine: loop breaker, limits, step mode', () => {
       uniq(2)
     );
     assert.deepEqual(out, { kind: 'cooldown', seconds: 6, log: '第 2 轮完成，6 秒后进入下一轮…' });
+  });
+});
+
+describe('goal-engine: context handoff', () => {
+  it('requests handoff only when enabled, threshold reached, and not already handing off', () => {
+    const off = cfg({ contextHandoffEnabled: false, contextHandoffTokens: 100_000 });
+    assert.equal(shouldRequestHandoff(session({ contextTokens: 200_000 }), off), false);
+
+    const on = cfg({ contextHandoffEnabled: true, contextHandoffTokens: 100_000 });
+    assert.equal(shouldRequestHandoff(session({ contextTokens: 99_999 }), on), false);
+    assert.equal(shouldRequestHandoff(session({ contextTokens: 100_000 }), on), true);
+    assert.equal(
+      shouldRequestHandoff(session({ contextTokens: 150_000, handoffStage: 'requested' }), on),
+      false
+    );
+  });
+
+  it('extracts summary only before a standalone handoff keyword (ignores inline & fenced code)', () => {
+    const kw = '[HANDOFF_READY]';
+    assert.equal(extractHandoffSummary('完成后我会输出 [HANDOFF_READY] 给你。', kw), null);
+    assert.equal(extractHandoffSummary('示例：\n```\n[HANDOFF_READY]\n```', kw), null);
+    assert.equal(extractHandoffSummary('行内 `[HANDOFF_READY]` 说明', kw), null);
+
+    const valid = '1. 目标：重构\n2. 进度：已完成 A\n\n[HANDOFF_READY]\n';
+    const summary = extractHandoffSummary(valid, kw);
+    assert.equal(summary, '1. 目标：重构\n2. 进度：已完成 A');
+
+    // Also accepts bold standalone line
+    assert.equal(extractHandoffSummary('摘要正文\n**[HANDOFF_READY]**', kw), '摘要正文');
+  });
+
+  it('settleTurn returns handoff outcome when stage is requested and summary is present', () => {
+    const c = cfg({ contextHandoffEnabled: true, handoffKeyword: '[HANDOFF_READY]' });
+    const s = session({ handoffStage: 'requested' });
+    const body = '已完成 A，剩余 B。\n[HANDOFF_READY]';
+    const out = settleTurn(s, c, body, body);
+    assert.deepEqual(out, { kind: 'handoff', summary: '已完成 A，剩余 B。' });
+
+    // Missing marker cancels handoff and continues normally
+    const s2 = session({ handoffStage: 'requested' });
+    const out2 = settleTurn(s2, c, uniq(3), uniq(3));
+    assert.equal(out2.kind, 'cooldown');
+    assert.equal(s2.handoffStage, null);
+  });
+
+  it('pickNextPromptKind enforces priority: handoff_resume > verification > handoff_request > steering > continue', () => {
+    const c = cfg({ contextHandoffEnabled: true, contextHandoffTokens: 100_000 });
+    assert.equal(
+      pickNextPromptKind(
+        session({
+          handoffStage: 'navigating',
+          verificationTriggered: true,
+          steeringQueue: 'steer',
+          contextTokens: 200_000,
+        }),
+        c
+      ),
+      'handoff_resume'
+    );
+    assert.equal(
+      pickNextPromptKind(
+        session({ verificationTriggered: true, steeringQueue: 'steer', contextTokens: 200_000 }),
+        c
+      ),
+      'verification'
+    );
+    assert.equal(
+      pickNextPromptKind(session({ steeringQueue: 'steer', contextTokens: 200_000 }), c),
+      'handoff_request'
+    );
+    assert.equal(
+      pickNextPromptKind(session({ steeringQueue: 'steer', contextTokens: 10_000 }), c),
+      'steering'
+    );
+    assert.equal(pickNextPromptKind(session({ contextTokens: 10_000 }), c), 'continue');
+
+    assert.match(buildHandoffRequestPrompt(c), /\[HANDOFF_READY\]/);
+    assert.match(buildHandoffResumePrompt('摘要内容', c), /摘要内容/);
   });
 });

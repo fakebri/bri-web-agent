@@ -651,6 +651,51 @@ const advancedSummary = computed(() => {
 
       <div class="setting-row setting-row-divider">
         <div class="setting-info">
+          <span class="setting-label">上下文自动交接（实验）</span>
+          <span class="setting-desc">达到阈值后让模型写交接摘要并在新对话继续</span>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          class="ios-switch"
+          :aria-checked="config.contextHandoffEnabled"
+          aria-label="上下文自动交接"
+          @click="setField('contextHandoffEnabled', !config.contextHandoffEnabled)"
+        >
+          <span class="ios-switch-thumb" />
+        </button>
+      </div>
+
+      <div v-if="config.contextHandoffEnabled" class="grid-2 row" style="margin-top: 6px">
+        <div>
+          <label class="label">交接触发阈值（tokens）</label>
+          <input
+            type="number"
+            min="50000"
+            step="50000"
+            class="input"
+            :value="config.contextHandoffTokens"
+            @input="
+              setField(
+                'contextHandoffTokens',
+                Math.max(50000, Number(($event.target as HTMLInputElement).value) || 600000)
+              )
+            "
+          />
+        </div>
+        <div>
+          <label class="label">交接标记词</label>
+          <input
+            type="text"
+            class="input"
+            :value="config.handoffKeyword"
+            @input="setField('handoffKeyword', ($event.target as HTMLInputElement).value)"
+          />
+        </div>
+      </div>
+
+      <div class="setting-row setting-row-divider">
+        <div class="setting-info">
           <span class="setting-label">额度重置自动续跑</span>
           <span class="setting-desc">触达 5h 额度保护线后休眠，窗口重置自动唤醒</span>
         </div>

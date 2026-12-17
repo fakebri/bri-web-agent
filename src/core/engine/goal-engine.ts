@@ -1,5 +1,5 @@
 import type { AgentConfig, TabSessionState } from '../types';
-import { checkKeywordMatch, pushLog } from '../state-machine';
+import { checkKeywordMatch, getPrimaryKeyword, pushLog } from '../state-machine';
 import { detectResponseLoop } from '../watchdog';
 
 /**
@@ -13,7 +13,8 @@ export type SettleStopStatus = 'pending_review' | 'completed' | 'pending_plan' |
 
 export type SettleOutcome =
   | { kind: 'stop'; status: SettleStopStatus; reason: string }
-  | { kind: 'cooldown'; seconds: number; log?: string };
+  | { kind: 'cooldown'; seconds: number; log?: string }
+  | { kind: 'handoff'; summary: string };
 
 export interface TurnTiming {
   effectivelyGenerating: boolean;
@@ -45,9 +46,71 @@ function doneOrReview(
     : { kind: 'stop', status: 'completed', reason: doneReason };
 }
 
+// ==================== Context Handoff ====================
+
+const HANDOFF_SUMMARY_MAX_CHARS = 12_000;
+
+export function shouldRequestHandoff(
+  session: Pick<TabSessionState, 'contextTokens' | 'handoffStage'>,
+  config: Pick<AgentConfig, 'contextHandoffEnabled' | 'contextHandoffTokens'>
+): boolean {
+  if (!config.contextHandoffEnabled) return false;
+  if (session.handoffStage) return false;
+  const threshold = Number(config.contextHandoffTokens) || 0;
+  return threshold > 0 && (session.contextTokens || 0) >= threshold;
+}
+
+export function buildHandoffRequestPrompt(config: Pick<AgentConfig, 'handoffKeyword'>): string {
+  const kw = (config.handoffKeyword || '[HANDOFF_READY]').trim() || '[HANDOFF_READY]';
+  return [
+    '【上下文自动交接】当前对话上下文已接近上限，即将开启新对话继续执行。请暂停新的修改操作，整理一份结构清晰、可供新对话无缝接力的交接摘要，包含：',
+    '1. 原始目标与核心约束；',
+    '2. 已完成的工作（精确到文件路径与关键改动）；',
+    '3. 剩余待办事项（请用 `- [ ]` 列表列出）；',
+    '4. 关键技术决策、已知坑点与下一步最小行动。',
+    `在交接摘要全部输出完毕前，严禁在正文中提及或拼写 ${kw}；仅在摘要最末单独另起一行输出纯文本 ${kw}。`,
+  ].join('\n');
+}
+
+/**
+ * Extract the handoff summary before a standalone-line handoff keyword.
+ * Reuses the same fenced-code / inline-code stripping and standalone-line rule as checkKeywordMatch
+ * so mentioning the keyword mid-sentence or in code blocks never triggers a handoff.
+ */
+export function extractHandoffSummary(text: string, keyword: string): string | null {
+  if (!text) return null;
+  const kw = (keyword || '[HANDOFF_READY]').trim();
+  if (!kw) return null;
+
+  const cleaned = text
+    .replace(/```[\s\S]*?```/g, (m) => ' '.repeat(m.length))
+    .replace(/`[^`\n]+`/g, (m) => ' '.repeat(m.length));
+  const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const standaloneRe = new RegExp(`^\\s*(?:\\*\\*|__)?${escaped}(?:\\*\\*|__)?\\s*$`, 'im');
+  const m = standaloneRe.exec(cleaned);
+  if (!m) return null;
+
+  const summary = text.slice(0, m.index).trim();
+  if (!summary) return null;
+  return summary.length > HANDOFF_SUMMARY_MAX_CHARS
+    ? summary.slice(-HANDOFF_SUMMARY_MAX_CHARS)
+    : summary;
+}
+
+export function buildHandoffResumePrompt(summary: string, config: AgentConfig): string {
+  const doneKw = getPrimaryKeyword(config);
+  return [
+    '【上一段对话的交接摘要】以下为此前进展与剩余任务，请在此基础上无缝继续推进（不要重复已完成的工作）：',
+    '',
+    summary.trim(),
+    '',
+    `请直接继续推进剩余待办，并用 \`- [ ]\` 清单持续汇报进度；只有在所有目标彻底完成并验证无误后，才在回复最末单独另起一行输出纯文本 ${doneKw}。`,
+  ].join('\n');
+}
+
 /**
  * Decide what happens after a finished turn, in priority order:
- *  verified keyword → plan gate → stop keyword (→ verification gate) → plan pause →
+ *  handoff summary → verified keyword → plan gate → stop keyword (→ verification gate) → plan pause →
  *  loop breaker → max rounds → step mode → cooldown to next round.
  */
 export function settleTurn(
@@ -57,6 +120,16 @@ export function settleTurn(
   signalText: string
 ): SettleOutcome {
   const round = session.currentRound;
+
+  // 0. Context handoff summary ready -> open a fresh chat and resume there
+  if (session.handoffStage === 'requested') {
+    const summary = extractHandoffSummary(signalText, config.handoffKeyword);
+    if (summary) {
+      return { kind: 'handoff', summary };
+    }
+    session.handoffStage = null;
+    pushLog(session, '模型未按要求输出交接摘要标记，取消本次上下文交接并继续当前对话', 'warn');
+  }
 
   // a. Verified completion keyword (verification gate active)
   if (session.verificationTriggered) {
@@ -172,11 +245,20 @@ export function settleTurn(
   return { kind: 'cooldown', seconds, log: `第 ${round} 轮完成，${seconds} 秒后进入下一轮…` };
 }
 
-export type NextPromptKind = 'verification' | 'steering' | 'continue';
+export type NextPromptKind =
+  'handoff_resume' | 'verification' | 'handoff_request' | 'steering' | 'continue';
 
-/** Which prompt the next round sends: verification gate > queued steering > normal continue. */
-export function pickNextPromptKind(session: TabSessionState): NextPromptKind {
+/**
+ * Which prompt the next round sends:
+ *  handoff_resume > verification > handoff_request > queued steering > normal continue.
+ */
+export function pickNextPromptKind(
+  session: TabSessionState,
+  config?: Pick<AgentConfig, 'contextHandoffEnabled' | 'contextHandoffTokens'>
+): NextPromptKind {
+  if (session.handoffStage === 'navigating') return 'handoff_resume';
   if (session.verificationTriggered) return 'verification';
+  if (config && shouldRequestHandoff(session, config)) return 'handoff_request';
   if (session.steeringQueue.trim()) return 'steering';
   return 'continue';
 }

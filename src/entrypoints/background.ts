@@ -29,7 +29,13 @@ import {
   snapshotGoalSpec,
 } from '../core/state-machine';
 import { buildSessionAllowRule, evaluateToolApproval } from '../core/permission-guard';
-import { isTurnFinished, pickNextPromptKind, settleTurn } from '../core/engine/goal-engine';
+import {
+  buildHandoffRequestPrompt,
+  buildHandoffResumePrompt,
+  isTurnFinished,
+  pickNextPromptKind,
+  settleTurn,
+} from '../core/engine/goal-engine';
 import { createSerialQueue, secondsUntil } from '../core/serial-queue';
 import { createSnapshotHub } from '../background/snapshot-hub';
 import { createUsageService } from '../background/usage-service';
@@ -380,6 +386,9 @@ export default defineBackground(() => {
       session.quotaWakeAt = null;
       chrome.alarms.clear(`${ALARM_QUOTA_WAKE_PREFIX}${session.tabId}`).catch(() => {});
     }
+    if (status === 'stopped' || status === 'completed') {
+      session.handoffStage = null;
+    }
     pushLog(
       session,
       reason,
@@ -403,15 +412,15 @@ export default defineBackground(() => {
     session: TabSessionState,
     promptText: string,
     label: string
-  ): Promise<void> {
-    if (sendingLocks.has(session.tabId)) return;
+  ): Promise<boolean> {
+    if (sendingLocks.has(session.tabId)) return false;
     sendingLocks.add(session.tabId);
     const config = cfgOf(session);
 
     try {
       if (config.taskModeOnly && !session.isTaskMode) {
         stopSession(session, 'paused', '当前不在「任务」模式，已自动暂停', true);
-        return;
+        return false;
       }
 
       // Quota guard check
@@ -443,7 +452,7 @@ export default defineBackground(() => {
             true
           );
         }
-        return;
+        return false;
       }
 
       const obs = await sendTabCommand<DomObservation>(session.tabId, { type: 'CMD_GET_OBS' });
@@ -454,7 +463,7 @@ export default defineBackground(() => {
           '无法连接到 Gemini 页面，请确认标签页未关闭或刷新页面',
           true
         );
-        return;
+        return false;
       }
 
       const subagentsActive = Boolean(
@@ -474,7 +483,7 @@ export default defineBackground(() => {
           'info'
         );
         broadcastSnapshot();
-        return;
+        return false;
       }
 
       session.preSendModelSnapshot = `${obs.latestResponseCount}:${obs.latestResponseText.slice(-200)}`;
@@ -503,7 +512,7 @@ export default defineBackground(() => {
         if (session.status !== 'waiting_gen') {
           // User paused/stopped while the prompt was being filled: keep their decision
           session.currentRound = Math.max(0, session.currentRound - 1);
-          return;
+          return false;
         }
         const errCode = sendRes?.error || '发送指令失败';
         if (errCode === 'INPUT_NOT_EMPTY') {
@@ -522,11 +531,13 @@ export default defineBackground(() => {
             enterCooldown(session, Math.max(3, Number(config.cooldownSec) || 4));
           }
         }
+        return false;
       } else {
         session.consecutiveFailures = 0;
         if (sendRes.pickedMcps && sendRes.pickedMcps.length > 0) {
           pushLog(session, `已自动挂载 @MCP：${sendRes.pickedMcps.join(', ')}`, 'info');
         }
+        return true;
       }
     } finally {
       sendingLocks.delete(session.tabId);
@@ -699,7 +710,11 @@ export default defineBackground(() => {
     }
 
     // 1. Check conversation path lock (prevent sending prompts into the wrong chat on the same tab)
-    if (!isConversationPathCompatible(session, obs.pathname)) {
+    // Skip while navigating to a new chat for context handoff so pre-unload heartbeats don't pause us.
+    if (
+      session.handoffStage !== 'navigating' &&
+      !isConversationPathCompatible(session, obs.pathname)
+    ) {
       stopSession(
         session,
         'paused',
@@ -865,6 +880,30 @@ export default defineBackground(() => {
           stopSession(session, outcome.status, outcome.reason, true);
           return;
         }
+        if (outcome.kind === 'handoff') {
+          session.handoffSummary = outcome.summary;
+          session.handoffStage = 'navigating';
+          const prefixMatch = (session.pathname || '').match(/^(\/u\/\d+)(?:\/|$)/);
+          const nextPath = `${prefixMatch ? prefixMatch[1] : ''}/app`;
+          session.lockedPath = nextPath;
+          session.verifiedTaskPath = nextPath;
+          const navRes = await sendTabCommand<{ ok: boolean }>(tabId, { type: 'CMD_NEW_CHAT' });
+          if (!navRes?.ok) {
+            session.handoffStage = null;
+            session.steeringQueue = buildHandoffResumePrompt(outcome.summary, config);
+            stopSession(
+              session,
+              'paused',
+              '自动开新对话失败，摘要已放入纠偏队列，请手动打开新对话后点击继续',
+              true
+            );
+            return;
+          }
+          enterCooldown(session, 6);
+          pushLog(session, '已生成上下文交接摘要，正在新对话中准备续跑（6 秒后注入）…', 'ok');
+          broadcastSnapshot(true, true);
+          return;
+        }
         enterCooldown(session, outcome.seconds);
         if (outcome.log) pushLog(session, outcome.log);
         broadcastSnapshot();
@@ -905,14 +944,49 @@ export default defineBackground(() => {
       session.cooldownLeft = secondsUntil(session.cooldownUntil);
       if (remainingMs <= 0) {
         clearCooldownTimer(tabId);
-        // Priority: 1) verification gate prompt 2) manual/watchdog steering queue 3) normal continuePrompt
-        const nextKind = pickNextPromptKind(session);
-        if (nextKind === 'verification') {
+        // Priority: handoff_resume > verification > handoff_request > steering > continue
+        const nextKind = pickNextPromptKind(session, config);
+        if (nextKind === 'handoff_resume') {
+          if (config.taskModeOnly && !session.isTaskMode) {
+            const sw = await sendTabCommand<{ ok: boolean }>(tabId, {
+              type: 'CMD_SWITCH_TASK_MODE',
+            });
+            if (sw?.ok) {
+              session.isTaskMode = true;
+              await new Promise((r) => setTimeout(r, 400));
+            }
+          }
+          const sent = await triggerNextRound(
+            session,
+            buildHandoffResumePrompt(session.handoffSummary || '', config),
+            '在新对话注入交接摘要继续执行'
+          );
+          if (sent) {
+            session.handoffStage = null;
+            session.handoffSummary = '';
+            session.handoffCount = (session.handoffCount || 0) + 1;
+            session.recentResponses = [];
+            session.consecutiveLoopHits = 0;
+            session.contextTokens = 0;
+            pushLog(session, `上下文自动交接完成（第 ${session.handoffCount} 次）`, 'ok');
+            broadcastSnapshot(true, true);
+          }
+        } else if (nextKind === 'verification') {
           await triggerNextRound(
             session,
             buildVerificationPrompt(config),
             '发送独立子 Agent 交叉验收指令'
           );
+        } else if (nextKind === 'handoff_request') {
+          const sent = await triggerNextRound(
+            session,
+            buildHandoffRequestPrompt(config),
+            `上下文已达 ${session.contextTokens} tokens，请求生成交接摘要`
+          );
+          if (sent) {
+            session.handoffStage = 'requested';
+            broadcastSnapshot(true, true);
+          }
         } else if (nextKind === 'steering') {
           const steer = session.steeringQueue.trim();
           session.steeringQueue = '';
@@ -965,6 +1039,9 @@ export default defineBackground(() => {
     // never change this Goal mid-run.
     session.goalSpec = snapshotGoalSpec(config);
     session.extraRounds = 0;
+    session.handoffStage = null;
+    session.handoffSummary = '';
+    session.handoffCount = 0;
     session.consecutiveFailures = 0;
     session.consecutiveRetries = 0;
     session.consecutiveLoopHits = 0;

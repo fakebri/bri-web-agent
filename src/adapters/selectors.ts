@@ -118,4 +118,11 @@ export const SELECTORS = {
     '[class*="tool-call"]',
     'remy-task-card',
   ],
+
+  // New chat navigation buttons (used by context handoff)
+  newChatButtons: [
+    '[data-test-id="new-chat-button"] button',
+    '[data-test-id="new-chat-button"]',
+    'a[href$="/app"]',
+  ],
 };

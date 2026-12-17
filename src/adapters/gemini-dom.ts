@@ -105,6 +105,31 @@ export function switchToTaskMode(): boolean {
   return false;
 }
 
+/**
+ * Open a fresh Gemini conversation (used when handing off a full context).
+ * Prefers clicking the in-app New Chat button (SPA navigation); falls back to location.assign.
+ */
+export function openNewChat(): boolean {
+  try {
+    for (const sel of SELECTORS.newChatButtons) {
+      const candidates = document.querySelectorAll<HTMLElement>(sel);
+      for (const el of candidates) {
+        if (isVisible(el)) {
+          el.click();
+          invalidateDomObservation();
+          return true;
+        }
+      }
+    }
+    const prefixMatch = location.pathname.match(/^(\/u\/\d+)(?:\/|$)/);
+    const prefix = prefixMatch ? prefixMatch[1] : '';
+    location.assign(`${prefix}/app`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function getStopButton(): HTMLButtonElement | null {
   for (const sel of SELECTORS.stopButtons) {
     const btn = document.querySelector<HTMLButtonElement>(sel);

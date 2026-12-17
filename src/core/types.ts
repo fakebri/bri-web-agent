@@ -124,6 +124,11 @@ export interface AgentConfig {
   maxAutoRetries: number;
   loopSimilarityThreshold: number; // 0..1, e.g. 0.78
   maxConsecutiveLoops: number; // e.g. 2
+
+  // Context Handoff (auto-summarize and continue in a new chat when context grows large)
+  contextHandoffEnabled: boolean;
+  contextHandoffTokens: number;
+  handoffKeyword: string;
 }
 
 /**
@@ -158,6 +163,9 @@ export const GOAL_SCOPED_CONFIG_KEYS = [
   'stepEveryNRounds',
   'loopSimilarityThreshold',
   'maxConsecutiveLoops',
+  'contextHandoffEnabled',
+  'contextHandoffTokens',
+  'handoffKeyword',
 ] as const satisfies readonly (keyof AgentConfig)[];
 
 export type GoalSpec = Pick<AgentConfig, (typeof GOAL_SCOPED_CONFIG_KEYS)[number]>;
@@ -233,6 +241,9 @@ export interface TabSessionState {
   sessionAllowList: string[]; // Session allow rules (tool name, or shell:<tool>::<command> for shell tools)
   goalSpec?: GoalSpec | null; // Goal-scoped config frozen at Goal start
   extraRounds?: number; // Extra rounds granted to this Goal (e.g. after review rejection)
+  handoffStage?: 'requested' | 'navigating' | null;
+  handoffSummary?: string;
+  handoffCount?: number;
   quotaWakeAt: number | null; // Epoch ms when quota alarm will wake
   runningSubagentsCount: number;
   todoProgress: TodoProgress | null;
@@ -327,7 +338,8 @@ export type BgToContentCommand =
   | { type: 'CMD_CLICK_RETRY' }
   | { type: 'CMD_FETCH_USAGE_FALLBACK'; querySignature: string; prefix?: string }
   | { type: 'CMD_DISCOVER_MCPS' }
-  | { type: 'CMD_HEALTH_CHECK' };
+  | { type: 'CMD_HEALTH_CHECK' }
+  | { type: 'CMD_NEW_CHAT' };
 
 export type PanelToBgMessage =
   | { type: 'PANEL_GET_SNAPSHOT' }
@@ -484,4 +496,8 @@ export const DEFAULT_CONFIG: AgentConfig = {
   maxAutoRetries: 2,
   loopSimilarityThreshold: 0.78,
   maxConsecutiveLoops: 2,
+
+  contextHandoffEnabled: false,
+  contextHandoffTokens: 600_000,
+  handoffKeyword: '[HANDOFF_READY]',
 };

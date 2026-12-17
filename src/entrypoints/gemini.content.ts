@@ -8,6 +8,7 @@ import {
   findRetryButton,
   forceFullTextOnNextHeartbeat,
   installGlobalSendInterceptor,
+  openNewChat,
   switchToTaskMode,
   updateNetworkContext,
   updateNetworkTps,
@@ -220,6 +221,12 @@ export default defineContentScript({
       if (msg.type === 'CMD_SWITCH_TASK_MODE') {
         const switched = switchToTaskMode();
         sendResponse({ ok: switched });
+        return false;
+      }
+
+      if (msg.type === 'CMD_NEW_CHAT') {
+        const ok = openNewChat();
+        sendResponse({ ok });
         return false;
       }
 

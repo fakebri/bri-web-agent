@@ -74,5 +74,5 @@ pnpm format && pnpm lint && pnpm typecheck && pnpm test && pnpm build:all
 ## Testing & CI
 
 - Unit tests live in `tests/*.test.ts` and run directly in Node via `tests/ts-loader.mjs` (DOM tests use `happy-dom` in `tests/helpers/dom-env.ts`).
-- CI (`.github/workflows/ci.yml`) runs every 5 commits on `push` (ignoring `*.md` and `docs/**`), on all `pull_request` events, manually via `workflow_dispatch`, or whenever a commit message contains `[ci]`.
+- CI (`.github/workflows/ci.yml`) runs on every `push` (ignoring `*.md` and `docs/**`), on all `pull_request` events, and manually via `workflow_dispatch`.
 - Tagging `v*` triggers `.github/workflows/release.yml` to verify, run `pnpm zip:all`, and publish a GitHub Release with all `.zip` artifacts.

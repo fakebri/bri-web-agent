@@ -339,7 +339,7 @@ export function installThinkingLevelGuard(
       }
 
       console.info(
-        `[Gemini Web Agent] 检测到思考等级被重置 (${reason})，自动还原为 ${preferred.label}`
+        `[Bri-Web-Agent] 检测到思考等级被重置 (${reason})，自动还原为 ${preferred.label}`
       );
       targetItem.click();
       await sleep(120);

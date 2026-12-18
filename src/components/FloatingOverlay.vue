@@ -4,6 +4,8 @@ import ApprovalPanel from './ApprovalPanel.vue';
 import ReviewPanel from './ReviewPanel.vue';
 import TabOverview from './TabOverview.vue';
 import ConfigForm from './ConfigForm.vue';
+import ModePanel from './ModePanel.vue';
+import WorkflowBar from './WorkflowBar.vue';
 import LogViewer from './LogViewer.vue';
 import TodoChecklist from './TodoChecklist.vue';
 import HealthCheckCard from './HealthCheckCard.vue';
@@ -35,11 +37,16 @@ const {
   anyApprovalCount,
   anyReviewCount,
   tierLabel,
+  effectiveConfig,
+  tabOverrideCount,
   maxRoundsText,
   statusSummary,
   sendBg,
   onStartGoal,
   onUpdateConfig,
+  onUpdateTabOverrides,
+  onResetTabOverrides,
+  onApplyWorkflowPreset,
   onSetThinking,
   onDiscoverMcps,
   healthReport,
@@ -54,7 +61,7 @@ const {
 });
 
 const expanded = ref(false);
-const activeView = ref<'usage' | 'goal' | 'tools' | 'tabs' | 'todo'>('usage');
+const activeView = ref<'usage' | 'goal' | 'modes' | 'tools' | 'tabs' | 'todo'>('usage');
 const lightTheme = ref(false);
 const rootRef = ref<HTMLElement | null>(null);
 const customPos = ref<{ left: number; top: number } | null>(null);
@@ -647,7 +654,7 @@ function closeCard() {
     >
       <div class="gum-card-head">
         <div class="gum-card-title-wrap">
-          <span class="gum-card-title">Gemini Agent</span>
+          <span class="gum-card-title">Bri-Web-Agent</span>
           <span v-if="tierLabel" class="gum-tier-badge">{{ tierLabel }}</span>
           <span v-if="snapshot.thinking" class="gum-tier-badge">{{ snapshot.thinking.label }}</span>
         </div>
@@ -702,6 +709,18 @@ function closeCard() {
           @click="activeView = 'goal'"
         >
           Goal{{ anyReviewCount > 0 ? ' !' : '' }}
+        </button>
+        <button
+          type="button"
+          class="gum-tab"
+          :class="{ active: activeView === 'modes' }"
+          @click="activeView = 'modes'"
+        >
+          模式<span
+            v-if="tabOverrideCount > 0"
+            style="color: var(--accent); margin-left: 2px; font-size: 10px"
+            >●</span
+          >
         </button>
         <button
           type="button"
@@ -1063,7 +1082,18 @@ function closeCard() {
           "
         />
 
-        <ConfigForm :config="snapshot.config" @update="onUpdateConfig" />
+        <WorkflowBar
+          :config="effectiveConfig"
+          :session="currentSession"
+          :is-active="isActiveSession"
+          :tab-override-count="tabOverrideCount"
+          @apply-preset="onApplyWorkflowPreset"
+          @toggle-stage="onUpdateTabOverrides"
+          @reset-tab="onResetTabOverrides"
+          @open-modes="activeView = 'modes'"
+        />
+
+        <ConfigForm :config="effectiveConfig" @update="onUpdateConfig" />
 
         <LogViewer
           v-if="currentSession"
@@ -1071,6 +1101,20 @@ function closeCard() {
           :can-export="true"
           @clear="sendBg({ type: 'PANEL_CLEAR_LOGS', tabId: currentSession!.tabId })"
           @export-report="onExportReport"
+        />
+      </template>
+
+      <!-- Tab 2.5: Independent Mode Settings (Plan / Multi-Agent / Evaluator) -->
+      <template v-else-if="activeView === 'modes'">
+        <ModePanel
+          :global-config="snapshot.config"
+          :effective-config="effectiveConfig"
+          :tab-overrides="currentSession?.tabOverrides"
+          :has-tab="Boolean(currentSession)"
+          :tab-title="currentSession?.title"
+          @update-global="onUpdateConfig"
+          @update-tab="onUpdateTabOverrides"
+          @reset-tab="onResetTabOverrides"
         />
       </template>
 

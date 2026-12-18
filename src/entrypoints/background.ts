@@ -27,6 +27,7 @@ import {
   isEmergencyStoppable,
   pushLog,
   pushTimeline,
+  resolveEffectiveTabConfig,
   resolveSessionConfig,
   snapshotGoalSpec,
 } from '../core/state-machine';
@@ -395,6 +396,25 @@ export default defineBackground(() => {
   });
   const refreshUsageQuota = () => usageService.refreshUsageQuota();
 
+  function isGoalActiveStatus(status: TabSessionState['status']): boolean {
+    return (
+      status === 'waiting_gen' ||
+      status === 'cooldown' ||
+      status === 'waiting_approval' ||
+      status === 'waiting_quota' ||
+      status === 'pending_plan' ||
+      status === 'pending_review'
+    );
+  }
+
+  function syncTabStateToContent(session: TabSessionState, goalActiveOverride?: boolean) {
+    void sendTabCommand(session.tabId, {
+      type: 'CMD_SYNC_TAB_STATE',
+      overrides: session.tabOverrides || {},
+      goalActive: goalActiveOverride ?? isGoalActiveStatus(session.status),
+    });
+  }
+
   // ==================== Goal Transitions ====================
   function stopSession(
     session: TabSessionState,
@@ -417,7 +437,9 @@ export default defineBackground(() => {
     }
     if (status === 'stopped' || status === 'completed') {
       session.handoffStage = null;
+      session.goalSpec = null;
     }
+    syncTabStateToContent(session);
     pushLog(
       session,
       reason,
@@ -426,14 +448,14 @@ export default defineBackground(() => {
     pushTimeline(session, 'stop', `[${status}] ${reason}`);
     if (notify) {
       const titleMap: Partial<Record<TabSessionState['status'], string>> = {
-        completed: 'Gemini Agent 已完成',
-        pending_review: 'Gemini Agent 等待人工验收',
-        waiting_approval: 'Gemini Agent 等待权限审批',
-        waiting_quota: 'Gemini Agent 额度已达上限，等待刷新',
-        stopped: 'Gemini Agent 已停止',
-        paused: 'Gemini Agent 已暂停',
+        completed: 'Bri-Web-Agent 已完成',
+        pending_review: 'Bri-Web-Agent 等待人工验收',
+        waiting_approval: 'Bri-Web-Agent 等待权限审批',
+        waiting_quota: 'Bri-Web-Agent 额度已达上限，等待刷新',
+        stopped: 'Bri-Web-Agent 已停止',
+        paused: 'Bri-Web-Agent 已暂停',
       };
-      notifyUser(titleMap[status] || 'Gemini Agent 状态更新', reason);
+      notifyUser(titleMap[status] || 'Bri-Web-Agent 状态更新', reason);
     }
     broadcastSnapshot(true, true);
 
@@ -719,7 +741,7 @@ export default defineBackground(() => {
           if (isRunning) {
             const reason = `工具「${prompt.toolName.slice(0, 36)}」触发审批拦截（${evalRes.matchedRule}），请在浮窗/侧边栏决策`;
             stopSession(session, 'waiting_approval', reason, false);
-            notifyUser('Gemini Agent 等待权限审批', reason, approvalNotifyOpts);
+            notifyUser('Bri-Web-Agent 等待权限审批', reason, approvalNotifyOpts);
           } else {
             const msg = `全局风控拦截工具「${prompt.toolName.slice(0, 36)}」（${evalRes.matchedRule}），等待人工审批`;
             pushLog(session, msg, 'warn');
@@ -1085,22 +1107,24 @@ export default defineBackground(() => {
         const msg =
           '当前对话不是「任务」模式且无法切换，请新建任务模式对话后再启动 Goal（或关闭「仅任务模式」）';
         stopSession(session, 'paused', msg);
-        notifyUser('Gemini Agent：当前不是任务模式', msg);
+        notifyUser('Bri-Web-Agent：当前不是任务模式', msg);
         return;
       } else {
         const warnMsg =
           '提醒：当前对话不是「任务」模式（已有普通对话无法自动切换），已继续在普通对话中运行 Goal';
         pushLog(session, warnMsg, 'warn');
-        notifyUser('Gemini Agent：非任务模式对话提醒', warnMsg);
+        notifyUser('Bri-Web-Agent：非任务模式对话提醒', warnMsg);
       }
     }
 
     session.currentRound = 0;
     session.stopReason = '';
     session.pausedByPathSwitch = false;
-    // Freeze Goal-scoped settings for this tab so later config edits (e.g. for another tab)
-    // never change this Goal mid-run.
-    session.goalSpec = snapshotGoalSpec(config);
+    // Freeze Goal-scoped settings for this tab (global config + per-tab mode overrides)
+    // so later global/other-tab edits never change this Goal mid-run.
+    const effectiveStartCfg = resolveEffectiveTabConfig(config, session.tabOverrides);
+    session.goalSpec = snapshotGoalSpec(effectiveStartCfg);
+    syncTabStateToContent(session, true);
     if (overrideGoal !== undefined) {
       session.goalSpec.initialGoal = overrideGoal;
     }
@@ -1245,6 +1269,11 @@ export default defineBackground(() => {
         if (pendingSubscribe) hub.subscribe(port, pendingSubscribe);
       });
     } else if (port.name === 'gwa-content-keepalive') {
+      const tabId = port.sender?.tab?.id;
+      if (typeof tabId === 'number') {
+        const s = sessions.get(tabId);
+        if (s) syncTabStateToContent(s);
+      }
       port.onMessage.addListener(() => {
         // Keep SW alive
       });
@@ -1308,6 +1337,22 @@ export default defineBackground(() => {
       config = { ...config, ...msg.patch };
       await saveConfig(config);
       broadcastSnapshot();
+      return { ok: true };
+    },
+    PANEL_UPDATE_TAB_OVERRIDES: async (msg) => {
+      const s = getOrCreateSession(msg.tabId);
+      s.tabOverrides = { ...(s.tabOverrides || {}), ...msg.patch };
+      syncTabStateToContent(s);
+      broadcastSnapshot(true, true);
+      return { ok: true };
+    },
+    PANEL_RESET_TAB_OVERRIDES: async (msg) => {
+      const s = sessions.get(msg.tabId);
+      if (s) {
+        s.tabOverrides = {};
+        syncTabStateToContent(s);
+        broadcastSnapshot(true, true);
+      }
       return { ok: true };
     },
     PANEL_START_GOAL: async (msg) => {
@@ -1609,6 +1654,16 @@ export default defineBackground(() => {
           }
           return;
         }
+        if (msg.type === 'CONTENT_START_GOAL_COMMAND' && sender.tab?.id) {
+          const tabId = sender.tab.id;
+          const s = getOrCreateSession(tabId);
+          if (msg.modeOverrides && Object.keys(msg.modeOverrides).length > 0) {
+            s.tabOverrides = { ...(s.tabOverrides || {}), ...msg.modeOverrides };
+            syncTabStateToContent(s);
+          }
+          await startGoalForTab(tabId, msg.goalText);
+          return;
+        }
 
         // --- From Side Panel ---
         // --- From Side Panel / Overlay: typed handler map (see panelHandlers) ---
@@ -1753,7 +1808,7 @@ export default defineBackground(() => {
         const q = checkQuotaGuard(usage.data, config);
         if (!q.exceeded) {
           pushLog(s, '额度窗口已刷新，自动唤醒并恢复 Goal！', 'ok');
-          notifyUser('Gemini Agent 已自动唤醒', '额度已重置，正在继续执行剩余任务。');
+          notifyUser('Bri-Web-Agent 已自动唤醒', '额度已重置，正在继续执行剩余任务。');
           await resumeGoalForTab(tabId);
         } else {
           // Another pool may still be exhausted (e.g. 5h refreshed but weekly not): sleep until its

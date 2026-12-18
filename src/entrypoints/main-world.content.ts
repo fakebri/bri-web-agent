@@ -1,3 +1,11 @@
+import {
+  estimateGeminiTokens,
+  extractProcessSessionStrings,
+  extractStringsFromJson,
+  parseHistoryTelemetry,
+  parseLengthPrefixedFrames,
+} from '../core/context-telemetry';
+
 /**
  * 运行在页面主世界 (world: 'MAIN', runAt: 'document_start')。
  * 职责：
@@ -280,88 +288,6 @@ export default defineContentScript({
     }
 
     // ==================== 2.5. Network Context & Live TPS Telemetry ====================
-    const URL_OR_DATA_RE =
-      /^(https?:\/\/|\/\/[a-z0-9.-]+\/|\/_\/BardChatUi\/|data:[a-z0-9/+.-]+;base64,)/i;
-    const OPAQUE_ID_RE =
-      /^(?:(?:c|r|rc|boq)_[A-Za-z0-9_-]{6,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[A-Z0-9_]{3,48}|(?:zh|en)(?:-[A-Z]{2})?|wrb\.fr)$/i;
-    const BASE64_BLOB_RE = /^[A-Za-z0-9+/=_-]{28,}$/;
-
-    function estimateCleanTokens(text: string): number {
-      if (!text) return 0;
-      let cjk = 0;
-      let other = 0;
-      for (let i = 0; i < text.length; i++) {
-        const code = text.charCodeAt(i);
-        if (
-          (code >= 0x4e00 && code <= 0x9fff) ||
-          (code >= 0x3000 && code <= 0x303f) ||
-          (code >= 0xff00 && code <= 0xffef)
-        ) {
-          cjk++;
-        } else if (code > 32) {
-          other++;
-        }
-      }
-      return Math.ceil(cjk * 1.0 + other / 3.8);
-    }
-
-    function isMeaningfulContentString(s: string): boolean {
-      const t = s.trim();
-      if (t.length < 2) return false;
-      if (URL_OR_DATA_RE.test(t)) return false;
-      if (OPAQUE_ID_RE.test(t)) return false;
-      if (!/\s/.test(t) && BASE64_BLOB_RE.test(t)) return false;
-      if (t.length <= 14 && /^[a-z0-9_./:-]+$/i.test(t) && !/[\u4e00-\u9fff]/.test(t)) return false;
-      return true;
-    }
-
-    function extractStringsFromJson(root: unknown, out: string[], maxNodes = 22000): void {
-      const stack: unknown[] = [root];
-      let visited = 0;
-      while (stack.length > 0 && visited < maxNodes) {
-        const cur = stack.pop();
-        visited++;
-        if (typeof cur === 'string') {
-          const trimmed = cur.trim();
-          if (trimmed.length >= 2 && (trimmed[0] === '[' || trimmed[0] === '{')) {
-            try {
-              const nested = JSON.parse(trimmed);
-              if (nested && typeof nested === 'object') {
-                stack.push(nested);
-                continue;
-              }
-            } catch {}
-          }
-          if (isMeaningfulContentString(trimmed)) {
-            out.push(trimmed);
-          }
-        } else if (Array.isArray(cur)) {
-          for (let i = cur.length - 1; i >= 0; i--) {
-            if (cur[i] != null) stack.push(cur[i]);
-          }
-        } else if (cur && typeof cur === 'object') {
-          const vals = Object.values(cur as Record<string, unknown>);
-          for (let i = vals.length - 1; i >= 0; i--) {
-            if (vals[i] != null) stack.push(vals[i]);
-          }
-        }
-      }
-    }
-
-    function parseLengthPrefixedFrames(raw: string): unknown[] {
-      const frames: unknown[] = [];
-      const cleaned = raw.replace(/^\)\]\}'\s*/, '');
-      const lines = cleaned.split('\n');
-      for (const line of lines) {
-        const t = line.trim();
-        if (!t || (t[0] !== '[' && t[0] !== '{')) continue;
-        try {
-          frames.push(JSON.parse(t));
-        } catch {}
-      }
-      return frames;
-    }
-
     const MAX_CONTEXT_PATHS = 50;
     const convContextMap = new Map<string, { tokens: number; turns: number }>();
 
@@ -432,8 +358,13 @@ export default defineContentScript({
       });
     }
 
+    function isProcessSessionStream(url: string): boolean {
+      return url.includes('/v1/processSession') && !url.includes('TYPE=terminate');
+    }
+
     function isStreamEndpoint(url: string): boolean {
       return (
+        isProcessSessionStream(url) ||
         url.includes('StreamGenerate') ||
         url.includes('BardFrontendService') ||
         (url.includes('/_/BardChatUi/') && /stream/i.test(url))
@@ -467,7 +398,7 @@ export default defineContentScript({
         for (const f of frames) extractStringsFromJson(f, strs, 4000);
         const uniq = new Set(strs);
         let tok = 0;
-        for (const s of uniq) tok += estimateCleanTokens(s);
+        for (const s of uniq) tok += estimateGeminiTokens(s);
         return tok;
       } catch {
         return 0;
@@ -479,6 +410,7 @@ export default defineContentScript({
       private promptTokens: number;
       private baseTokens: number;
       private baseTurns: number;
+      private isProcessSession: boolean;
       private segments: { text: string; tokens: number }[] = [];
       private foldedTokens = 0;
       private lastTotalTokens = 0;
@@ -486,9 +418,10 @@ export default defineContentScript({
       private parsedOffset = 0;
       private ended = false;
 
-      constructor(pathname: string, promptTokens: number) {
+      constructor(pathname: string, promptTokens: number, isProcessSession = false) {
         this.pathname = pathname;
         this.promptTokens = promptTokens;
+        this.isProcessSession = isProcessSession;
         const prev = convContextMap.get(pathname) || { tokens: 0, turns: 0 };
         this.baseTokens = prev.tokens;
         this.baseTurns = prev.turns;
@@ -508,13 +441,13 @@ export default defineContentScript({
             }
             if (seg.text.length >= 6 && s.startsWith(seg.text)) {
               seg.text = s;
-              seg.tokens = estimateCleanTokens(s);
+              seg.tokens = estimateGeminiTokens(s);
               handled = true;
               break;
             }
           }
           if (!handled) {
-            this.segments.push({ text: s, tokens: estimateCleanTokens(s) });
+            this.segments.push({ text: s, tokens: estimateGeminiTokens(s) });
             if (this.segments.length > 350) {
               const old = this.segments.shift();
               if (old) this.foldedTokens += old.tokens;
@@ -531,10 +464,15 @@ export default defineContentScript({
 
       feedTextChunk(deltaText: string) {
         if (this.ended || !deltaText) return;
-        const frames = parseLengthPrefixedFrames(deltaText);
-        if (frames.length === 0) return;
-        const strs: string[] = [];
-        for (const f of frames) extractStringsFromJson(f, strs, 10000);
+        let strs: string[];
+        if (this.isProcessSession) {
+          strs = extractProcessSessionStrings(deltaText);
+        } else {
+          const frames = parseLengthPrefixedFrames(deltaText);
+          if (frames.length === 0) return;
+          strs = [];
+          for (const f of frames) extractStringsFromJson(f, strs, 10000);
+        }
         if (strs.length === 0) return;
 
         this.ingestStrings(strs);
@@ -551,7 +489,7 @@ export default defineContentScript({
           emitContext(
             this.pathname,
             this.baseTokens + this.promptTokens + total,
-            this.baseTurns + 1
+            this.isProcessSession ? Math.max(1, this.baseTurns) : this.baseTurns + 1
           );
         }
       }
@@ -583,7 +521,9 @@ export default defineContentScript({
         emitTps();
 
         const finalTokens = this.baseTokens + this.promptTokens + total;
-        const finalTurns = this.baseTurns + (total > 0 ? 1 : 0);
+        const finalTurns = this.isProcessSession
+          ? Math.max(this.baseTurns, total > 0 ? 1 : 0)
+          : this.baseTurns + (total > 0 ? 1 : 0);
         if (total > 0) {
           setConvContext(this.pathname, { tokens: finalTokens, turns: finalTurns });
           emitContext(this.pathname, finalTokens, finalTurns);
@@ -592,31 +532,20 @@ export default defineContentScript({
     }
 
     function processHistoryResponse(rawText: string, requestPathname?: string) {
-      if (!rawText || rawText.length < 1200) return;
       try {
-        const frames = parseLengthPrefixedFrames(rawText);
-        if (frames.length === 0) return;
-        const strs: string[] = [];
-        for (const f of frames) extractStringsFromJson(f, strs, 30000);
-        if (strs.length === 0) return;
-        const uniq = new Set(strs);
-        let tokens = 0;
-        for (const s of uniq) tokens += estimateCleanTokens(s);
-        if (tokens < 20) return;
-
-        // Estimate turn count from unique response IDs (r_xxxx)
-        const turnIds = new Set<string>();
-        const idRe = /"r_[A-Za-z0-9_-]{8,}"/g;
-        let m: RegExpExecArray | null;
-        while ((m = idRe.exec(rawText)) !== null) {
-          turnIds.add(m[0]);
-          if (turnIds.size > 500) break;
-        }
+        const parsed = parseHistoryTelemetry(rawText);
+        if (!parsed || parsed.tokens < 10) return;
 
         const path = requestPathname || location.pathname;
         const prev = convContextMap.get(path);
-        const nextTokens = prev ? Math.max(prev.tokens, tokens) : tokens;
-        const nextTurns = Math.max(prev?.turns || 0, turnIds.size);
+        // Structured `hNvQHb` is authoritative for full conversation history; prefer it over inflated stream sums
+        const nextTokens =
+          parsed.structured && parsed.turns >= (prev?.turns || 0)
+            ? parsed.tokens
+            : prev
+              ? Math.max(prev.tokens, parsed.tokens)
+              : parsed.tokens;
+        const nextTurns = Math.max(prev?.turns || 0, parsed.turns);
         setConvContext(path, { tokens: nextTokens, turns: nextTurns });
         emitContext(path, nextTokens, nextTurns);
       } catch {}
@@ -638,7 +567,11 @@ export default defineContentScript({
           if (res.ok && isStreamEndpoint(url) && res.body) {
             const clone = res.clone();
             const promptTok = estimateRequestBodyTokens(body);
-            const tracker = new StreamTelemetryTracker(reqPathname, promptTok);
+            const tracker = new StreamTelemetryTracker(
+              reqPathname,
+              promptTok,
+              isProcessSessionStream(url)
+            );
             void (async () => {
               const reader = clone.body?.getReader();
               if (!reader) {
@@ -746,7 +679,11 @@ export default defineContentScript({
           try {
             if (isStreamEndpoint(state.url)) {
               const promptTok = estimateRequestBodyTokens(body);
-              const tracker = new StreamTelemetryTracker(reqPathname, promptTok);
+              const tracker = new StreamTelemetryTracker(
+                reqPathname,
+                promptTok,
+                isProcessSessionStream(state.url)
+              );
               origAddEventListener.call(xhr, 'progress', () => {
                 try {
                   if (xhr.responseType === '' || xhr.responseType === 'text') {

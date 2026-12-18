@@ -1,4 +1,4 @@
-# Gemini Web Agent (Chrome / Edge MV3 · WXT + Vue 3 + TS)
+# Bri-Web-Agent (Chrome / Edge MV3 · WXT + Vue 3 + TS)
 
 将原有的油猴脚本（Goal 自动续跑、任务模式思考等级解锁 & `/devmode`、实时 5h/周额度监控）整合重构为模块化 **MV3 浏览器扩展**（同时支持 Chrome、Edge、Firefox），并补齐无人值守保护与人工介入（Human-in-the-Loop）能力。
 

@@ -5,9 +5,11 @@ import {
   type FullSnapshot,
   type HealthReport,
   type PanelToBgMessage,
+  type TabModeOverrides,
   type TabSessionState,
+  type WorkflowPresetId,
 } from '../core/types';
-import { resolveSessionConfig } from '../core/state-machine';
+import { resolveSessionConfig, WORKFLOW_PRESETS } from '../core/state-machine';
 import { shouldShowGoalQueue } from '../core/goal-queue';
 import { buildGoalReportMarkdown, buildReportFilename } from '../core/report';
 import type { SnapshotPatch } from '../background/snapshot-hub';
@@ -358,6 +360,52 @@ export function usePanelController(options?: UsePanelControllerOptions) {
     resolveSessionConfig(snapshot.value.config, currentSession.value)
   );
 
+  const tabOverrideCount = computed<number>(() => {
+    const ov = currentSession.value?.tabOverrides;
+    return ov ? Object.keys(ov).length : 0;
+  });
+
+  function onUpdateTabOverrides(patch: TabModeOverrides) {
+    const tabId = selectedTabId.value;
+    if (tabId === null) {
+      onUpdateConfig(patch, true);
+      return;
+    }
+    const s = snapshot.value.sessions[tabId];
+    if (s) {
+      snapshot.value = {
+        ...snapshot.value,
+        sessions: {
+          ...snapshot.value.sessions,
+          [tabId]: { ...s, tabOverrides: { ...(s.tabOverrides || {}), ...patch } },
+        },
+      };
+    }
+    void sendBg({ type: 'PANEL_UPDATE_TAB_OVERRIDES', tabId, patch });
+  }
+
+  function onResetTabOverrides() {
+    const tabId = selectedTabId.value;
+    if (tabId === null) return;
+    const s = snapshot.value.sessions[tabId];
+    if (s) {
+      snapshot.value = {
+        ...snapshot.value,
+        sessions: {
+          ...snapshot.value.sessions,
+          [tabId]: { ...s, tabOverrides: {} },
+        },
+      };
+    }
+    void sendBg({ type: 'PANEL_RESET_TAB_OVERRIDES', tabId });
+  }
+
+  function onApplyWorkflowPreset(presetId: WorkflowPresetId) {
+    const preset = WORKFLOW_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    onUpdateTabOverrides(preset.patch);
+  }
+
   const maxRoundsText = computed<string>(() =>
     effectiveConfig.value.maxRounds > 0 ? String(effectiveConfig.value.maxRounds) : '∞'
   );
@@ -468,11 +516,16 @@ export function usePanelController(options?: UsePanelControllerOptions) {
     anyApprovalCount,
     anyReviewCount,
     tierLabel,
+    effectiveConfig,
+    tabOverrideCount,
     maxRoundsText,
     statusSummary,
     sendBg,
     onStartGoal,
     onUpdateConfig,
+    onUpdateTabOverrides,
+    onResetTabOverrides,
+    onApplyWorkflowPreset,
     onSetThinking,
     onDiscoverMcps,
   };

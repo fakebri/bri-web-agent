@@ -108,8 +108,9 @@ export interface AgentConfig {
   approvalWhitelist: string; // comma/newline separated keywords or regex
   approvalBlacklist: string; // comma/newline separated high-risk patterns
 
-  // Global Project Docs Auto-Load
+  // Global Project Context & Docs Auto-Load
   autoLoadProjectDocs: boolean;
+  projectPath: string;
   projectDocFiles: string;
   projectDocsScope: 'task_mode' | 'all';
 
@@ -155,7 +156,6 @@ export const GOAL_SCOPED_CONFIG_KEYS = [
   'requireHumanReviewOnDone',
   'planFirstMode',
   'orchestratorParallelMode',
-  'waitForSubagents',
   'orchestratorMode',
   'orchestratorPinnedRule',
   'orchestratorPinnedIds',
@@ -169,6 +169,35 @@ export const GOAL_SCOPED_CONFIG_KEYS = [
 ] as const satisfies readonly (keyof AgentConfig)[];
 
 export type GoalSpec = Pick<AgentConfig, (typeof GOAL_SCOPED_CONFIG_KEYS)[number]>;
+
+/**
+ * Mode & workflow strategy keys that can be overridden per Gemini tab independently
+ * of global defaults (Plan / Orchestrator / Evaluator + Human Review).
+ */
+export const TAB_MODE_OVERRIDE_KEYS = [
+  'planFirstMode',
+  'orchestratorParallelMode',
+  'orchestratorMode',
+  'orchestratorPinnedRule',
+  'orchestratorPinnedIds',
+  'verificationGate',
+  'requireHumanReviewOnDone',
+] as const satisfies readonly (keyof AgentConfig)[];
+
+export type TabModeOverrideKey = (typeof TAB_MODE_OVERRIDE_KEYS)[number];
+export type TabModeOverrides = Partial<Pick<AgentConfig, TabModeOverrideKey>>;
+
+export type WorkflowPresetId = 'fast' | 'standard' | 'parallel' | 'unattended';
+
+export interface WorkflowPreset {
+  id: WorkflowPresetId;
+  label: string;
+  desc: string;
+  patch: Pick<
+    AgentConfig,
+    'planFirstMode' | 'orchestratorParallelMode' | 'verificationGate' | 'requireHumanReviewOnDone'
+  >;
+}
 
 export interface PendingApproval {
   id: string;
@@ -248,6 +277,7 @@ export interface TabSessionState {
   steeringQueue: string; // One-shot mid-flight steering prompt for next round
   pendingApproval: PendingApproval | null;
   sessionAllowList: string[]; // Session allow rules (tool name, or shell:<tool>::<command> for shell tools)
+  tabOverrides?: TabModeOverrides; // Per-tab mode overrides (Plan / Orchestrator / Evaluator)
   goalSpec?: GoalSpec | null; // Goal-scoped config frozen at Goal start
   extraRounds?: number; // Extra rounds granted to this Goal (e.g. after review rejection)
   handoffStage?: 'requested' | 'navigating' | null;
@@ -341,7 +371,8 @@ export interface FullSnapshot {
 export type ContentToBgMessage =
   | { type: 'CONTENT_HEARTBEAT'; obs: DomObservation }
   | { type: 'CONTENT_THINKING_UPDATE'; pref: ThinkingPref }
-  | { type: 'CONTENT_REPORT_WIZ_PREFIX'; prefix: string };
+  | { type: 'CONTENT_REPORT_WIZ_PREFIX'; prefix: string }
+  | { type: 'CONTENT_START_GOAL_COMMAND'; goalText: string; modeOverrides?: TabModeOverrides };
 
 export type BgToContentCommand =
   | { type: 'CMD_GET_OBS' }
@@ -357,11 +388,14 @@ export type BgToContentCommand =
   | { type: 'CMD_FETCH_USAGE_FALLBACK'; querySignature: string; prefix?: string }
   | { type: 'CMD_DISCOVER_MCPS' }
   | { type: 'CMD_HEALTH_CHECK' }
-  | { type: 'CMD_NEW_CHAT' };
+  | { type: 'CMD_NEW_CHAT' }
+  | { type: 'CMD_SYNC_TAB_STATE'; overrides: TabModeOverrides; goalActive: boolean };
 
 export type PanelToBgMessage =
   | { type: 'PANEL_GET_SNAPSHOT' }
   | { type: 'PANEL_UPDATE_CONFIG'; patch: Partial<AgentConfig> }
+  | { type: 'PANEL_UPDATE_TAB_OVERRIDES'; tabId: number; patch: TabModeOverrides }
+  | { type: 'PANEL_RESET_TAB_OVERRIDES'; tabId: number }
   | { type: 'PANEL_START_GOAL'; tabId: number }
   | { type: 'PANEL_PAUSE_GOAL'; tabId: number }
   | { type: 'PANEL_RESUME_GOAL'; tabId: number }
@@ -507,6 +541,7 @@ export const DEFAULT_CONFIG: AgentConfig = {
   ].join('\n'),
 
   autoLoadProjectDocs: true,
+  projectPath: '',
   projectDocFiles: 'AGENTS.md, CLAUDE.md',
   projectDocsScope: 'task_mode',
 

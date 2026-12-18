@@ -6,11 +6,14 @@ import {
   type GoalSpec,
   type LogEntry,
   type SubagentTemplate,
+  type TabModeOverrides,
   type TabSessionState,
   type TimelineKind,
   type TodoItem,
   type TodoProgress,
   type UsageData,
+  type WorkflowPreset,
+  type WorkflowPresetId,
 } from './types';
 
 interface ParsedTodoLine {
@@ -585,7 +588,118 @@ export function checkQuotaGuard(usage: UsageData | null, config: AgentConfig): Q
   return { ...none, currentPct: fiveHourPct };
 }
 
-// ==================== Goal-scoped config ====================
+// ==================== Workflow presets & manual mode directives ====================
+
+export const WORKFLOW_PRESETS: readonly WorkflowPreset[] = [
+  {
+    id: 'fast',
+    label: '极速直跑',
+    desc: '直接执行直到完成，无计划门禁与交叉验收',
+    patch: {
+      planFirstMode: false,
+      orchestratorParallelMode: false,
+      verificationGate: false,
+      requireHumanReviewOnDone: false,
+    },
+  },
+  {
+    id: 'standard',
+    label: '标准开发',
+    desc: '先出计划确认 → 执行 → 独立交叉验收 → 人工收工',
+    patch: {
+      planFirstMode: true,
+      orchestratorParallelMode: false,
+      verificationGate: true,
+      requireHumanReviewOnDone: true,
+    },
+  },
+  {
+    id: 'parallel',
+    label: '并行攻坚',
+    desc: '先出计划 → 多智能体并行执行 → 独立交叉验收 → 人工收工',
+    patch: {
+      planFirstMode: true,
+      orchestratorParallelMode: true,
+      verificationGate: true,
+      requireHumanReviewOnDone: true,
+    },
+  },
+  {
+    id: 'unattended',
+    label: '无人值守',
+    desc: '多智能体并行 → 独立交叉验收 → 自动收工（适合挂机/队列）',
+    patch: {
+      planFirstMode: false,
+      orchestratorParallelMode: true,
+      verificationGate: true,
+      requireHumanReviewOnDone: false,
+    },
+  },
+];
+
+export function detectWorkflowPreset(
+  cfg: Pick<
+    AgentConfig,
+    'planFirstMode' | 'orchestratorParallelMode' | 'verificationGate' | 'requireHumanReviewOnDone'
+  >
+): WorkflowPresetId | 'custom' {
+  for (const preset of WORKFLOW_PRESETS) {
+    const p = preset.patch;
+    if (
+      Boolean(cfg.planFirstMode) === p.planFirstMode &&
+      Boolean(cfg.orchestratorParallelMode) === p.orchestratorParallelMode &&
+      Boolean(cfg.verificationGate) === p.verificationGate &&
+      Boolean(cfg.requireHumanReviewOnDone) === p.requireHumanReviewOnDone
+    ) {
+      return preset.id;
+    }
+  }
+  return 'custom';
+}
+
+/**
+ * Builds mode directives injected on manual (non-Goal) sends in Task Mode when
+ * Plan / Orchestrator / Evaluator modes are enabled globally or for the current tab.
+ */
+export function buildManualModeDirective(
+  config: AgentConfig,
+  turnCount: number,
+  forcePlan = false
+): string {
+  const parts: string[] = [];
+  const isFirstTurn = turnCount === 0;
+  // Plan mode on manual (non-Goal) sends is strictly command-triggered via `/plan`
+  const applyPlan = Boolean(forcePlan);
+
+  if (applyPlan) {
+    parts.push(
+      '【计划模式】本轮请先只读调研，不要修改代码或执行写入操作。请给出清晰的修改方案、涉及文件与 `- [ ]` 待办清单，等待我确认后再动手执行。'
+    );
+  }
+
+  if (config.orchestratorParallelMode) {
+    const orch = buildOrchestratorDirective(config, isFirstTurn ? 'start' : 'continue');
+    if (orch) parts.push(orch);
+  }
+
+  if (config.verificationGate && !applyPlan) {
+    parts.push(
+      '【独立验收要求】在最终宣告任务完成前，请派发一个独立、干净上下文的只读验收子 Agent，对原始需求、改动内容与实际验证结果做交叉审查，确认无误后再汇报完成。'
+    );
+  }
+
+  return parts.join('\n\n');
+}
+
+// ==================== Goal-scoped & per-tab config ====================
+
+export function resolveEffectiveTabConfig(
+  config: AgentConfig,
+  tabOverrides?: TabModeOverrides | null
+): AgentConfig {
+  if (!tabOverrides || Object.keys(tabOverrides).length === 0) return config;
+  return { ...config, ...tabOverrides };
+}
 
 export function snapshotGoalSpec(config: AgentConfig): GoalSpec {
   const spec = {} as Record<string, unknown>;
@@ -600,14 +714,17 @@ export function snapshotGoalSpec(config: AgentConfig): GoalSpec {
 
 /**
  * Effective config for a session: live global config overlaid with the Goal-scoped snapshot
- * taken when the Goal started, plus any extra rounds granted to this Goal only.
+ * taken when the Goal started (or per-tab mode overrides when idle), plus any extra rounds
+ * granted to this Goal only.
  */
 export function resolveSessionConfig(
   config: AgentConfig,
-  session: Pick<TabSessionState, 'goalSpec' | 'extraRounds'> | null | undefined
+  session: Pick<TabSessionState, 'goalSpec' | 'tabOverrides' | 'extraRounds'> | null | undefined
 ): AgentConfig {
   if (!session) return config;
-  const merged: AgentConfig = session.goalSpec ? { ...config, ...session.goalSpec } : config;
+  const merged: AgentConfig = session.goalSpec
+    ? { ...config, ...session.goalSpec }
+    : resolveEffectiveTabConfig(config, session.tabOverrides);
   const extra = Math.max(0, Number(session.extraRounds) || 0);
   if (extra > 0 && merged.maxRounds > 0) {
     return { ...merged, maxRounds: merged.maxRounds + extra };

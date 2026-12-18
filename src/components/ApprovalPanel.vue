@@ -186,7 +186,7 @@ function addCustomMcp() {
       </button>
     </div>
     <div v-else style="font-size: 11px; color: var(--muted); padding: 2px 0 4px">
-      点右上角「↻ 获取」读取当前页面可用工具，或在下方手动添加。
+      点「↻ 获取」读取页面工具，或手动添加
     </div>
 
     <div v-if="discoverMcpError" style="font-size: 11px; color: var(--warn); margin-top: 6px">
@@ -215,7 +215,7 @@ function addCustomMcp() {
     <div class="setting-row setting-row-divider">
       <div class="setting-info">
         <span class="setting-label">自动点选 @ 下拉菜单</span>
-        <span class="setting-desc">仅任务模式生效（手打、语音与 Goal 发送时自动附带并点选）</span>
+        <span class="setting-desc">发送时自动点选 @ 菜单</span>
       </div>
       <button
         type="button"
@@ -230,53 +230,66 @@ function addCustomMcp() {
     </div>
   </div>
 
-  <!-- 2.5. Global Project Docs Auto-Load (AGENTS.md / CLAUDE.md) -->
+  <!-- 2.5. Global Project Context & Docs Auto-Load -->
   <div class="card">
     <div class="setting-row">
       <div class="setting-info">
         <span class="setting-label" style="font-size: 12.5px; font-weight: 600"
-          >项目规范自动加载</span
+          >项目上下文与规范</span
         >
-        <span class="setting-desc">新对话首轮提示读取项目根目录规范文档（每段对话仅注入一次）</span>
+        <span class="setting-desc">新对话首轮自动附带项目地址与规范文档</span>
       </div>
       <button
         type="button"
         role="switch"
         class="ios-switch"
         :aria-checked="config.autoLoadProjectDocs"
-        aria-label="项目规范自动加载"
+        aria-label="项目上下文与规范"
         @click="setField('autoLoadProjectDocs', !config.autoLoadProjectDocs)"
       >
         <span class="ios-switch-thumb" />
       </button>
     </div>
 
-    <div v-if="config.autoLoadProjectDocs" class="grid-2 setting-row-divider">
-      <div>
-        <label class="label">自动读取文档</label>
+    <div v-if="config.autoLoadProjectDocs" class="setting-row-divider">
+      <div class="row">
+        <label class="label">项目地址（留空则不提供）</label>
         <input
           type="text"
           class="input"
-          placeholder="AGENTS.md, CLAUDE.md"
-          :value="config.projectDocFiles"
-          @input="setField('projectDocFiles', ($event.target as HTMLInputElement).value)"
+          style="font-family: ui-monospace, Consolas, monospace"
+          placeholder="例如 D:\Repos\my-project"
+          :value="config.projectPath"
+          @input="setField('projectPath', ($event.target as HTMLInputElement).value)"
         />
       </div>
-      <div>
-        <label class="label">生效范围</label>
-        <select
-          class="select"
-          :value="config.projectDocsScope"
-          @change="
-            setField(
-              'projectDocsScope',
-              ($event.target as HTMLSelectElement).value as 'task_mode' | 'all'
-            )
-          "
-        >
-          <option value="task_mode">仅任务模式</option>
-          <option value="all">全部对话</option>
-        </select>
+      <div class="grid-2">
+        <div>
+          <label class="label">自动读取文档</label>
+          <input
+            type="text"
+            class="input"
+            placeholder="AGENTS.md, CLAUDE.md"
+            :value="config.projectDocFiles"
+            @input="setField('projectDocFiles', ($event.target as HTMLInputElement).value)"
+          />
+        </div>
+        <div>
+          <label class="label">生效范围</label>
+          <select
+            class="select"
+            :value="config.projectDocsScope"
+            @change="
+              setField(
+                'projectDocsScope',
+                ($event.target as HTMLSelectElement).value as 'task_mode' | 'all'
+              )
+            "
+          >
+            <option value="task_mode">仅任务模式</option>
+            <option value="all">全部对话</option>
+          </select>
+        </div>
       </div>
     </div>
   </div>
@@ -288,7 +301,7 @@ function addCustomMcp() {
         <span class="setting-label" style="font-size: 12.5px; font-weight: 600"
           >MCP 工具调用自动审批</span
         >
-        <span class="setting-desc">普通对话与任务模式全局生效，自动放行白名单工具</span>
+        <span class="setting-desc">自动放行白名单工具，拦截高危操作</span>
       </div>
       <button
         type="button"

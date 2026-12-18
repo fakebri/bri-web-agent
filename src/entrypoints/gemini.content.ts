@@ -14,6 +14,7 @@ import {
   updateNetworkTps,
 } from '../adapters/gemini-dom';
 import { installThinkingLevelGuard } from '../adapters/thinking-guard';
+import { installSlashCommandMenu } from '../adapters/slash-menu';
 import {
   markMainBridgeSeen,
   markNetworkTelemetrySeen,
@@ -23,7 +24,14 @@ import { parseUsageResponse } from '../adapters/usage-api';
 import FloatingOverlay from '../components/FloatingOverlay.vue';
 import baseStyleCss from './sidepanel/style.css?inline';
 import overlayStyleCss from '../components/overlay.css?inline';
-import { AgentConfig, BgToContentCommand, ContentToBgMessage, DEFAULT_CONFIG } from '../core/types';
+import {
+  AgentConfig,
+  BgToContentCommand,
+  ContentToBgMessage,
+  DEFAULT_CONFIG,
+  TabModeOverrides,
+} from '../core/types';
+import { resolveEffectiveTabConfig } from '../core/state-machine';
 import { loadConfig } from '../storage/store';
 
 export default defineContentScript({
@@ -33,6 +41,8 @@ export default defineContentScript({
   main() {
     let keepalivePort: chrome.runtime.Port | null = null;
     let liveConfig: AgentConfig = { ...DEFAULT_CONFIG };
+    let liveTabOverrides: TabModeOverrides = {};
+    let liveGoalActive = false;
 
     const LONG_CHAT_STYLE_ID = 'gwa-long-chat-perf-style';
     function applyLongChatPerfOpt(enabled: boolean) {
@@ -72,7 +82,15 @@ export default defineContentScript({
       }
     });
 
-    installGlobalSendInterceptor(() => liveConfig);
+    const slashMenu = installSlashCommandMenu();
+
+    installGlobalSendInterceptor(() => resolveEffectiveTabConfig(liveConfig, liveTabOverrides), {
+      isGoalActive: () => liveGoalActive,
+      isSlashMenuOpen: () => slashMenu.isOpen(),
+      onStartGoalCommand: (goalText, modeOverrides) => {
+        sendToBg({ type: 'CONTENT_START_GOAL_COMMAND', goalText, modeOverrides });
+      },
+    });
 
     function sendToBg(msg: ContentToBgMessage) {
       try {
@@ -227,6 +245,13 @@ export default defineContentScript({
       if (msg.type === 'CMD_NEW_CHAT') {
         const ok = openNewChat();
         sendResponse({ ok });
+        return false;
+      }
+
+      if (msg.type === 'CMD_SYNC_TAB_STATE') {
+        liveTabOverrides = msg.overrides || {};
+        liveGoalActive = Boolean(msg.goalActive);
+        sendResponse({ ok: true });
         return false;
       }
 

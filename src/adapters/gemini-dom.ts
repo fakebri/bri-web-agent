@@ -1,6 +1,12 @@
 import { SELECTORS } from './selectors';
-import type { AgentConfig, DomObservation, TpsMetrics } from '../core/types';
-import { detectSubagentWaitFromTurnTexts, getNormalizedMcpList } from '../core/state-machine';
+import type { AgentConfig, DomObservation, TabModeOverrides, TpsMetrics } from '../core/types';
+import {
+  buildManualModeDirective,
+  detectSubagentWaitFromTurnTexts,
+  getNormalizedMcpList,
+} from '../core/state-machine';
+import { parseLeadingSlashCommands, slashCommandsToOverrides } from '../core/slash-commands';
+import { estimateGeminiTokens } from '../core/context-telemetry';
 
 export function isVisible(node: Element | null): node is HTMLElement {
   if (!node || !node.isConnected) return false;
@@ -517,12 +523,19 @@ let isReplayingSend = false;
 let lastProjectDocsInjectedAt = 0;
 let liveConfigGetter: (() => AgentConfig | null) | null = null;
 
-export function buildProjectDocsInstruction(filesRaw: string): string {
+export function buildProjectDocsInstruction(filesRaw: string, projectPathRaw = ''): string {
+  const projectPath = (projectPathRaw || '').trim();
   const files = (filesRaw || '')
     .split(/[,，\n]+/)
     .map((s) => s.trim())
     .filter(Boolean);
-  if (files.length === 0) return '';
+  if (!projectPath && files.length === 0) return '';
+  if (projectPath && files.length > 0) {
+    return `[Project Context] 本次项目目录：\`${projectPath}\`。请先读取该目录下的 ${files.join('、')}（若存在）以了解项目规范与结构，再继续执行。`;
+  }
+  if (projectPath) {
+    return `[Project Context] 本次项目目录：\`${projectPath}\`。`;
+  }
   return `[Project Context] 若本次任务涉及本地项目目录，请先读取根目录下的 ${files.join('、')}（若存在）以了解项目规范与结构，再继续执行。`;
 }
 
@@ -532,7 +545,7 @@ function getFirstTurnProjectDocsHint(cfg: AgentConfig | null, currentText: strin
   if (getLatestModelResponseInfo().count > 0) return '';
   if (Date.now() - lastProjectDocsInjectedAt < 4000) return '';
   if (cfg.projectDocsScope === 'task_mode' && !isInTaskMode()) return '';
-  return buildProjectDocsInstruction(cfg.projectDocFiles);
+  return buildProjectDocsInstruction(cfg.projectDocFiles, cfg.projectPath);
 }
 
 async function triggerNativeSend(editor: HTMLElement): Promise<void> {
@@ -664,12 +677,62 @@ export async function fillAndSendPrompt(
   }
 }
 
+export function replaceEditorText(editor: HTMLElement, nextText: string): void {
+  editor.focus();
+  if (editor instanceof HTMLTextAreaElement || editor instanceof HTMLInputElement) {
+    const proto = Object.getPrototypeOf(editor);
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    if (setter) setter.call(editor, nextText);
+    else editor.value = nextText;
+    try {
+      editor.setSelectionRange(nextText.length, nextText.length);
+    } catch {}
+    editor.dispatchEvent(new Event('input', { bubbles: true }));
+    editor.dispatchEvent(new Event('change', { bubbles: true }));
+    return;
+  }
+
+  const sel = window.getSelection();
+  if (sel) {
+    const range = document.createRange();
+    range.selectNodeContents(editor);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
+  let replaced = false;
+  try {
+    replaced = nextText
+      ? document.execCommand('insertText', false, nextText)
+      : document.execCommand('delete', false);
+  } catch {}
+
+  if (!replaced) {
+    editor.textContent = nextText;
+    if (sel) {
+      const range = document.createRange();
+      range.selectNodeContents(editor);
+      range.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+    editor.dispatchEvent(
+      new InputEvent('input', {
+        bubbles: true,
+        inputType: nextText ? 'insertText' : 'deleteContentBackward',
+        data: nextText || null,
+      })
+    );
+  }
+}
+
 async function augmentAndReplaySend(
   editor: HTMLElement,
   rawText: string,
   missingMcps: string[],
   autoPickMention: boolean,
-  docsHint: string
+  docsHint: string,
+  replaceBody?: string
 ): Promise<void> {
   isReplayingSend = true;
   try {
@@ -677,78 +740,84 @@ async function augmentAndReplaySend(
       lastProjectDocsInjectedAt = Date.now();
     }
 
-    // Case 1: Only append project docs hint (preserves any existing mention chips)
-    if (missingMcps.length === 0 && docsHint) {
+    const effectiveRaw = replaceBody !== undefined ? replaceBody : rawText;
+
+    // Case 1: Only replace/append without prepending @ MCP mentions
+    if (missingMcps.length === 0 && (docsHint || replaceBody !== undefined)) {
       if (editor instanceof HTMLTextAreaElement || editor instanceof HTMLInputElement) {
-        const nextVal = `${rawText}\n\n${docsHint}`;
-        const proto = Object.getPrototypeOf(editor);
-        const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-        if (setter) setter.call(editor, nextVal);
-        else editor.value = nextVal;
-        editor.dispatchEvent(new Event('input', { bubbles: true }));
-        editor.dispatchEvent(new Event('change', { bubbles: true }));
+        const nextVal = docsHint ? `${effectiveRaw}\n\n${docsHint}` : effectiveRaw;
+        replaceEditorText(editor, nextVal);
       } else {
-        insertTextIntoContentEditable(editor, `\n\n${docsHint}`, false);
+        if (replaceBody !== undefined) {
+          replaceEditorText(editor, replaceBody);
+          await sleep(40);
+        }
+        if (docsHint) {
+          insertTextIntoContentEditable(editor, `\n\n${docsHint}`, false);
+        }
       }
       await triggerNativeSend(editor);
       await sleep(120);
       return;
     }
 
-    // Case 2: Prepend missing @ MCP mentions non-destructively (preserves existing mention chips & formatting)
+    // Case 2: Prepend missing @ MCP mentions
     editor.focus();
 
     if (editor instanceof HTMLTextAreaElement || editor instanceof HTMLInputElement) {
-      const finalBody = docsHint ? `${rawText}\n\n${docsHint}` : rawText;
-      const prefix = missingMcps.map((n) => `@${n}`).join(' ') + ' ';
-      const fullText = `${prefix}${finalBody}`;
-      const proto = Object.getPrototypeOf(editor);
-      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-      if (setter) setter.call(editor, fullText);
-      else editor.value = fullText;
-      editor.dispatchEvent(new Event('input', { bubbles: true }));
-      editor.dispatchEvent(new Event('change', { bubbles: true }));
-    } else if (autoPickMention) {
-      for (let i = missingMcps.length - 1; i >= 0; i--) {
-        const mcpName = missingMcps[i];
-        insertTextIntoContentEditable(editor, `@${mcpName}`, 'start');
-        editor.dispatchEvent(
-          new KeyboardEvent('keyup', { key: mcpName.slice(-1) || '@', bubbles: true })
-        );
-
-        let picked = false;
-        const deadline = Date.now() + 750;
-        while (Date.now() < deadline) {
-          const option = findMatchingMentionOption(mcpName);
-          if (option) {
-            option.click();
-            picked = true;
-            await sleep(180);
-            break;
-          }
-          await sleep(50);
-        }
-
-        if (!picked) {
-          // Insert separating space right after the typed @mention if menu didn't open
-          const sel = window.getSelection();
-          if (sel && sel.rangeCount > 0) {
-            try {
-              document.execCommand('insertText', false, ' ');
-            } catch {}
-          }
-          await sleep(60);
-        }
-      }
-
-      if (docsHint) {
-        insertTextIntoContentEditable(editor, `\n\n${docsHint}`, 'end');
-      }
+      const finalBody = docsHint ? `${effectiveRaw}\n\n${docsHint}` : effectiveRaw;
+      const prefix = missingMcps.length > 0 ? missingMcps.map((n) => `@${n}`).join(' ') + ' ' : '';
+      replaceEditorText(editor, `${prefix}${finalBody}`);
     } else {
-      const prefix = missingMcps.map((n) => `@${n}`).join(' ') + ' ';
-      insertTextIntoContentEditable(editor, prefix, 'start');
-      if (docsHint) {
-        insertTextIntoContentEditable(editor, `\n\n${docsHint}`, 'end');
+      if (replaceBody !== undefined) {
+        replaceEditorText(editor, replaceBody);
+        await sleep(40);
+      }
+
+      if (autoPickMention) {
+        for (let i = missingMcps.length - 1; i >= 0; i--) {
+          const mcpName = missingMcps[i];
+          insertTextIntoContentEditable(editor, `@${mcpName}`, 'start');
+          editor.dispatchEvent(
+            new KeyboardEvent('keyup', { key: mcpName.slice(-1) || '@', bubbles: true })
+          );
+
+          let picked = false;
+          const deadline = Date.now() + 750;
+          while (Date.now() < deadline) {
+            const option = findMatchingMentionOption(mcpName);
+            if (option) {
+              option.click();
+              picked = true;
+              await sleep(180);
+              break;
+            }
+            await sleep(50);
+          }
+
+          if (!picked) {
+            // Insert separating space right after the typed @mention if menu didn't open
+            const sel = window.getSelection();
+            if (sel && sel.rangeCount > 0) {
+              try {
+                document.execCommand('insertText', false, ' ');
+              } catch {}
+            }
+            await sleep(60);
+          }
+        }
+
+        if (docsHint) {
+          insertTextIntoContentEditable(editor, `\n\n${docsHint}`, 'end');
+        }
+      } else {
+        if (missingMcps.length > 0) {
+          const prefix = missingMcps.map((n) => `@${n}`).join(' ') + ' ';
+          insertTextIntoContentEditable(editor, prefix, 'start');
+        }
+        if (docsHint) {
+          insertTextIntoContentEditable(editor, `\n\n${docsHint}`, 'end');
+        }
       }
     }
 
@@ -759,7 +828,16 @@ async function augmentAndReplaySend(
   }
 }
 
-export function installGlobalSendInterceptor(getConfig: () => AgentConfig | null): () => void {
+export interface SendInterceptorOptions {
+  isGoalActive?: () => boolean;
+  isSlashMenuOpen?: () => boolean;
+  onStartGoalCommand?: (goalText: string, modeOverrides?: TabModeOverrides) => void;
+}
+
+export function installGlobalSendInterceptor(
+  getConfig: () => AgentConfig | null,
+  opts?: SendInterceptorOptions
+): () => void {
   liveConfigGetter = getConfig;
 
   const tryIntercept = (e: Event): void => {
@@ -773,21 +851,70 @@ export function installGlobalSendInterceptor(getConfig: () => AgentConfig | null
     const rawText = getEditorText(editor);
     if (!rawText) return;
 
-    const mcpList = isInTaskMode() ? getNormalizedMcpList(cfg.mcpMention) : [];
-    const editorLower = rawText.toLowerCase();
+    const inTaskMode = isInTaskMode();
+    const parsedSlash = inTaskMode
+      ? parseLeadingSlashCommands(rawText)
+      : { commands: [], body: rawText, hasCommands: false };
+
+    // /goal command in Task Mode: clear editor and launch Goal directly
+    if (inTaskMode && parsedSlash.commands.includes('goal')) {
+      e.preventDefault();
+      e.stopPropagation();
+      (e as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation?.();
+      const modeOverrides = slashCommandsToOverrides(parsedSlash.commands);
+      replaceEditorText(editor, '');
+      opts?.onStartGoalCommand?.(
+        parsedSlash.body,
+        Object.keys(modeOverrides).length > 0 ? modeOverrides : undefined
+      );
+      return;
+    }
+
+    // Bare mode slash command with no prompt body (e.g. just "/plan"): don't hijack empty send
+    if (parsedSlash.hasCommands && !parsedSlash.body) return;
+
+    const effectiveText = parsedSlash.hasCommands ? parsedSlash.body : rawText;
+    const effectiveCfg = parsedSlash.hasCommands
+      ? { ...cfg, ...slashCommandsToOverrides(parsedSlash.commands) }
+      : cfg;
+
+    const mcpList = inTaskMode ? getNormalizedMcpList(effectiveCfg.mcpMention) : [];
+    const editorLower = effectiveText.toLowerCase();
     const missingMcps = mcpList.filter((name) => {
       const lower = name.toLowerCase();
       return !editorLower.includes(`@${lower}`) && !editorLower.includes(lower);
     });
 
-    const docsHint = getFirstTurnProjectDocsHint(cfg, rawText);
-    if (missingMcps.length === 0 && !docsHint) return;
+    const alreadyHasModeDirective =
+      effectiveText.includes('【计划模式】') ||
+      effectiveText.includes('【先出计划模式】') ||
+      effectiveText.includes('【主从并行') ||
+      effectiveText.includes('【独立验收');
+    const manualModeHint =
+      inTaskMode && !opts?.isGoalActive?.() && !alreadyHasModeDirective
+        ? buildManualModeDirective(
+            effectiveCfg,
+            getLatestModelResponseInfo().count,
+            parsedSlash.commands.includes('plan')
+          )
+        : '';
+
+    const docsHint = getFirstTurnProjectDocsHint(effectiveCfg, effectiveText);
+    const extraSuffix = [manualModeHint, docsHint].filter(Boolean).join('\n\n');
+    if (missingMcps.length === 0 && !extraSuffix && !parsedSlash.hasCommands) return;
 
     e.preventDefault();
     e.stopPropagation();
     (e as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation?.();
 
-    void augmentAndReplaySend(editor, rawText, missingMcps, cfg.autoPickMention, docsHint);
+    void augmentAndReplaySend(
+      editor,
+      rawText,
+      missingMcps,
+      effectiveCfg.autoPickMention,
+      extraSuffix,
+      parsedSlash.hasCommands ? parsedSlash.body : undefined
+    );
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -795,6 +922,7 @@ export function installGlobalSendInterceptor(getConfig: () => AgentConfig | null
     if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) {
       return;
     }
+    if (opts?.isSlashMenuOpen?.()) return;
     const editor = getEditorElement();
     if (!editor) return;
     const target = e.target as Node | null;
@@ -1081,22 +1209,7 @@ function sampleDomTpsFallback(generating: boolean, latestText: string): void {
 }
 
 function estimateTextTokens(text: string): number {
-  if (!text) return 0;
-  let cjk = 0;
-  let other = 0;
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    if (
-      (code >= 0x4e00 && code <= 0x9fff) ||
-      (code >= 0x3000 && code <= 0x303f) ||
-      (code >= 0xff00 && code <= 0xffef)
-    ) {
-      cjk++;
-    } else if (code > 32) {
-      other++;
-    }
-  }
-  return Math.ceil(cjk * 1.0 + other / 3.8);
+  return estimateGeminiTokens(text);
 }
 
 function estimateConversationContext(

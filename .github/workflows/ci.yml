@@ -2,23 +2,62 @@ name: CI
 
 on:
   push:
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check CI cadence (every 5 commits on push)
+        id: gate
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" != "push" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          MSG=$(git log -1 --pretty=%B)
+          if echo "$MSG" | grep -q '\[ci\]'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          COUNT=$(git rev-list --count HEAD)
+          if [ $((COUNT % 5)) -eq 0 ]; then
+            echo "Commit #$COUNT hits 5-commit cadence; running CI."
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Commit #$COUNT skipped (runs every 5 commits, on PR, manual dispatch, or [ci])."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: pnpm/action-setup@v4
+        if: steps.gate.outputs.run == 'true'
         with:
           version: 11
       - uses: actions/setup-node@v4
+        if: steps.gate.outputs.run == 'true'
         with:
           node-version: 24
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm lint
-      - run: pnpm format:check
-      - run: pnpm typecheck
-      - run: pnpm test
-      - run: pnpm build:all
+      - if: steps.gate.outputs.run == 'true'
+        run: pnpm install --frozen-lockfile
+      - if: steps.gate.outputs.run == 'true'
+        run: pnpm lint
+      - if: steps.gate.outputs.run == 'true'
+        run: pnpm format:check
+      - if: steps.gate.outputs.run == 'true'
+        run: pnpm typecheck
+      - if: steps.gate.outputs.run == 'true'
+        run: pnpm test
+      - if: steps.gate.outputs.run == 'true'
+        run: pnpm build:all

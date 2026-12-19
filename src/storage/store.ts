@@ -1,11 +1,11 @@
 import {
-  AgentConfig,
+  type AgentConfig,
   DEFAULT_CONFIG,
   DEFAULT_SUBAGENT_TEMPLATES,
-  QueuedGoal,
-  TabSessionState,
-  ThinkingPref,
-  UsageData,
+  type QueuedGoal,
+  type TabSessionState,
+  type ThinkingPref,
+  type UsageData,
 } from '../core/types';
 
 const KEY_CONFIG = 'gwa_config_v1';
@@ -75,6 +75,12 @@ export async function loadConfig(): Promise<AgentConfig> {
   if (!['restrict', 'require'].includes(merged.orchestratorPinnedRule)) {
     merged.orchestratorPinnedRule = 'restrict';
   }
+  if (!['auto_whitelist', 'auto_safe', 'auto_all', 'manual_all'].includes(merged.approvalMode)) {
+    merged.approvalMode = DEFAULT_CONFIG.approvalMode;
+  }
+  if (!['allow_once', 'allow_session', 'always_allow'].includes(merged.approvalClickAction)) {
+    merged.approvalClickAction = DEFAULT_CONFIG.approvalClickAction;
+  }
 
   if (migrated) {
     try {
@@ -104,11 +110,14 @@ export async function loadRuntimeSessions(): Promise<Record<number, TabSessionSt
 
 export async function saveRuntimeSessions(
   sessions: Record<number, TabSessionState>
-): Promise<void> {
+): Promise<boolean> {
   try {
     const area = getSessionArea();
     await area.set({ [KEY_RUNTIME_SESSIONS]: sessions });
-  } catch {}
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function loadAvailableMcps(): Promise<string[]> {

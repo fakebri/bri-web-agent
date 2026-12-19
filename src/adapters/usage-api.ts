@@ -1,4 +1,4 @@
-import { UsageData, UsagePool } from '../core/types';
+import type { UsageData, UsagePool } from '../core/types';
 
 let cachedXsrfToken: string | null = null;
 let cachedXsrfPrefix = '';
@@ -87,8 +87,8 @@ export function parseUsageResponse(json: any): UsageData | null {
   if (!info || !Array.isArray(info.pools)) return null;
 
   const findPool = (type: string) => info.pools.find((p: any) => p && p.poolType === type) || null;
-  const fiveHourly = findPool('GXU_FIVE_HOURLY') || info.pools[0] || null;
-  const weekly = findPool('GXU_WEEKLY') || info.pools[1] || null;
+  const fiveHourly = findPool('GXU_FIVE_HOURLY');
+  const weekly = findPool('GXU_WEEKLY');
 
   const mapPool = (p: any): UsagePool | null => {
     if (!p) return null;

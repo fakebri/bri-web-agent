@@ -77,7 +77,7 @@ const advancedSummary = computed(() => {
     <div v-if="advancedOpen">
       <div style="font-size: 11px; color: var(--muted); margin-bottom: 8px">
         提示：目标、轮次、关键词、提示词、编排等 Goal 参数会在「开始 Goal」时锁定到该标签页；
-        修改对新 Goal 生效，或对已暂停的 Goal 点「继续」后生效。审批、额度、看门狗设置全局实时生效。
+        修改对新 Goal 生效，「继续」保留本次目标和配置。审批、额度、看门狗设置全局实时生效。
       </div>
       <!-- Flow Parameters -->
       <div class="grid-2 row">

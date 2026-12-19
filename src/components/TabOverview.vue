@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import { isEmergencyStoppable } from '../core/state-machine';
 import type { AgentStatus, TabSessionState } from '../core/types';
 
 const props = defineProps<{
@@ -18,10 +19,7 @@ const list = computed(() =>
 );
 
 const activeCount = computed(
-  () =>
-    list.value.filter((s) =>
-      ['waiting_gen', 'cooldown', 'waiting_approval', 'waiting_quota'].includes(s.status)
-    ).length
+  () => list.value.filter((s) => s.startPending || isEmergencyStoppable(s.status)).length
 );
 
 const STATUS_META: Record<AgentStatus, { text: string; cls: string }> = {
@@ -91,7 +89,7 @@ const STATUS_META: Record<AgentStatus, { text: string; cls: string }> = {
 
         <div style="display: flex; align-items: center; gap: 5px; flex-shrink: 0">
           <span class="badge" :class="STATUS_META[s.status].cls">
-            {{ STATUS_META[s.status].text }}
+            {{ s.startPending ? '准备启动' : STATUS_META[s.status].text }}
           </span>
           <button
             class="btn btn-ghost"

@@ -214,6 +214,11 @@ export function installSlashCommandMenu(): SlashMenuHandle {
   }
 
   const onInput = (e: Event) => {
+    if (
+      e.type === 'keyup' &&
+      ['Escape', 'Tab', 'Enter', 'ArrowUp', 'ArrowDown'].includes((e as KeyboardEvent).key)
+    )
+      return;
     const editor = getEditorElement();
     const target = e.target as Node | null;
     if (!editor || !target || (target !== editor && !editor.contains(target))) return;

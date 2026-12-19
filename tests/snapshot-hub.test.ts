@@ -121,12 +121,11 @@ describe('snapshot-hub: per-port scoping', () => {
     hub.addPort(overlay as unknown as chrome.runtime.Port);
     hub.subscribe(overlay as unknown as chrome.runtime.Port, [2]);
     const snap = overlay.messages[0].snapshot;
-    // after subscription, tabs 1 & 3 were downgraded to lite
-    const downgrade = overlay.last.sessions;
+    assert.equal(overlay.messages.length, 1);
+    assert.equal(overlay.last.ownTabId, 2);
     assert.equal(snap.sessions[2].logs.length, 30);
-    assert.equal(downgrade[1].logs.length, 0);
-    assert.equal(downgrade[3].logs.length, 0);
-    assert.equal(downgrade[2], undefined);
+    assert.equal(snap.sessions[1].logs.length, 0);
+    assert.equal(snap.sessions[3].logs.length, 0);
   });
 
   it('a log line on another tab does not resend that tab to overlays not viewing it', () => {

@@ -1,22 +1,20 @@
 import {
-  AgentConfig,
-  BgToContentCommand,
-  ContentToBgMessage,
+  type AgentConfig,
+  type BgToContentCommand,
+  type ContentToBgMessage,
   DEFAULT_CONFIG,
-  DomObservation,
-  FullSnapshot,
-  HealthCheckItem,
-  HealthReport,
-  PanelToBgMessage,
-  QueuedGoal,
-  TabSessionState,
-  ThinkingPref,
-  UsageState,
+  type DomObservation,
+  type FullSnapshot,
+  type HealthCheckItem,
+  type HealthReport,
+  type PanelToBgMessage,
+  type QueuedGoal,
+  type TabSessionState,
+  type ThinkingPref,
+  type UsageState,
 } from '../core/types';
 import {
-  buildContinuePrompt,
   buildStartPrompt,
-  buildVerificationPrompt,
   checkKeywordMatch,
   checkQuotaGuard,
   createInitialSession,
@@ -33,14 +31,15 @@ import {
 } from '../core/state-machine';
 import { buildSessionAllowRule, evaluateToolApproval } from '../core/permission-guard';
 import {
-  buildHandoffRequestPrompt,
+  budgetStop,
+  roundLimitReached,
   buildHandoffResumePrompt,
   isTurnFinished,
-  pickNextPromptKind,
   settleTurn,
 } from '../core/engine/goal-engine';
 import { createSerialQueue, secondsUntil } from '../core/serial-queue';
-import { enqueueGoal, moveGoal, popNextGoal, removeGoal } from '../core/goal-queue';
+import { chooseSend, confirmSend, hasQuotaEvidence } from '../core/engine/dispatch';
+import { enqueueGoal, moveGoal, removeGoal } from '../core/goal-queue';
 import { createSnapshotHub } from '../background/snapshot-hub';
 import { createUsageService } from '../background/usage-service';
 import {
@@ -83,7 +82,34 @@ export default defineBackground(() => {
   };
 
   const sessions = new Map<number, TabSessionState>();
-  const sendingLocks = new Set<number>();
+  const sendingLocks = new Map<number, string>();
+  const starts = new Set<number>();
+  const queueClaims = new Map<string, number>();
+  let advance: { tabId: number; timer: ReturnType<typeof setTimeout> } | undefined;
+  function cancelAdvance(tabId?: number) {
+    if (advance && (tabId === undefined || advance.tabId === tabId)) {
+      const session = sessions.get(advance.tabId);
+      if (session) session.startPending = false;
+      clearTimeout(advance.timer);
+      broadcastSnapshot(false);
+      advance = undefined;
+    }
+  }
+  // All async continuations in one tab share a cancellation generation.
+  const epochs = new Map<number, number>();
+  const executing = new Map<number, number>();
+  const epoch = (id: number) => epochs.get(id) ?? 0;
+  function invalidate(tabId: number) {
+    epochs.set(tabId, epoch(tabId) + 1);
+    tabQueue.forget(tabId);
+    cancelAdvance(tabId);
+    const operationId = sendingLocks.get(tabId);
+    if (operationId)
+      void chrome.tabs.sendMessage(tabId, { type: 'CMD_CANCEL_SEND', operationId }).catch(() => {});
+  }
+  function assertCurrent(id: number) {
+    if (executing.has(id) && executing.get(id) !== epoch(id)) throw Error('操作已取消');
+  }
   let activeTabId: number | null = null;
   let initPromise: Promise<void> | null = null;
   let persistSessionsTimer: ReturnType<typeof setTimeout> | null = null;
@@ -141,6 +167,26 @@ export default defineBackground(() => {
         continue;
       }
       if (!sessions.has(id)) {
+        state.startPending = false;
+        if (
+          (!state.runId && isEmergencyStoppable(state.status)) ||
+          state.pendingSend?.dispatched ||
+          (state.pendingSend && state.status === 'waiting_gen')
+        ) {
+          state.status = 'paused';
+          state.stopReason = '运行已中断，请核对原对话后再继续';
+          state.pausedByPathSwitch = false;
+          state.pendingApproval = null;
+        }
+        if (
+          state.sessionAllowList.length &&
+          !state.sessionAllowPath &&
+          state.runId &&
+          state.lockedPath === state.pathname
+        )
+          state.sessionAllowPath = state.pathname;
+        if (state.sessionAllowPath !== state.pathname) state.sessionAllowList = [];
+        if (state.queueItemId) queueClaims.set(state.queueItemId, id);
         sessions.set(id, state);
       }
     }
@@ -192,13 +238,7 @@ export default defineBackground(() => {
         scheduleUsageAlarm();
         void refreshUsageQuota();
 
-        // Seed active tab
-        try {
-          const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-          if (tab?.id && tab.url?.startsWith('https://gemini.google.com/')) {
-            activeTabId = tab.id;
-          }
-        } catch {}
+        await refreshActiveTab();
       })();
     }
     return initPromise;
@@ -282,20 +322,35 @@ export default defineBackground(() => {
     return resolveSessionConfig(config, session);
   }
 
-  /** Global config accessor usable inside functions that shadow `config` with `cfgOf()`. */
-  function getGlobalConfig(): AgentConfig {
-    return config;
+  let activeLookup = 0;
+  async function refreshActiveTab() {
+    const ticket = ++activeLookup;
+    const [t] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);
+    if (ticket !== activeLookup) return;
+    const next = t?.url?.startsWith('https://gemini.google.com/') ? (t.id ?? null) : null;
+    if (next !== null) getOrCreateSession(next, t.url, t.title);
+    if (next !== activeTabId) {
+      activeTabId = next;
+      broadcastSnapshot(false);
+    }
   }
 
   async function sendTabCommand<T = any>(
     tabId: number,
     cmd: BgToContentCommand
   ): Promise<T | null> {
+    const guarded =
+      cmd.type !== 'CMD_SYNC_TAB_STATE' &&
+      cmd.type !== 'CMD_HEALTH_CHECK' &&
+      cmd.type !== 'CMD_DISCOVER_MCPS';
+    const ticket = executing.get(tabId);
+    if (guarded) assertCurrent(tabId);
+    let res: T | null = null;
     try {
-      return (await chrome.tabs.sendMessage(tabId, cmd)) as T;
-    } catch {
-      return null;
-    }
+      res = (await chrome.tabs.sendMessage(tabId, cmd)) as T;
+    } catch {}
+    if (guarded && ticket !== undefined && ticket !== epoch(tabId)) throw Error('操作已取消');
+    return res;
   }
 
   // ==================== Per-tab serial task queue ====================
@@ -307,11 +362,24 @@ export default defineBackground(() => {
   const tabQueue = createSerialQueue<number, DomObservation>();
 
   function runTabTask<T>(tabId: number, fn: () => Promise<T>): Promise<T> {
-    return tabQueue.run(tabId, fn);
+    const ticket = epoch(tabId);
+    return tabQueue.run(tabId, () => withTicket(tabId, ticket, fn));
+  }
+
+  async function withTicket<T>(id: number, ticket: number, fn: () => Promise<T>): Promise<T> {
+    if (ticket !== epoch(id)) throw Error('操作已取消');
+    executing.set(id, ticket);
+    try {
+      return await fn();
+    } finally {
+      executing.delete(id);
+    }
   }
 
   function enqueueObservation(tabId: number, obs: DomObservation): Promise<void> {
-    return tabQueue.coalesce(tabId, obs, (latest) => processObservation(tabId, latest));
+    return tabQueue.coalesce(tabId, obs, (latest) =>
+      withTicket(tabId, epoch(tabId), () => processObservation(tabId, latest))
+    );
   }
 
   // Heartbeats omit the response text when unchanged (see collectHeartbeatObservation);
@@ -392,7 +460,7 @@ export default defineBackground(() => {
     setSignature: (sig) => {
       usageSignature = sig;
     },
-    onChange: () => broadcastSnapshot(),
+    onChange: () => broadcastSnapshot(false),
   });
   const refreshUsageQuota = () => usageService.refreshUsageQuota();
 
@@ -422,6 +490,8 @@ export default defineBackground(() => {
     reason: string,
     notify = false
   ) {
+    session.decisionId =
+      status === 'pending_plan' || status === 'pending_review' ? crypto.randomUUID() : undefined;
     session.status = status;
     session.stopReason = reason;
     clearCooldown(session);
@@ -437,7 +507,20 @@ export default defineBackground(() => {
     }
     if (status === 'stopped' || status === 'completed') {
       session.handoffStage = null;
+      if (session.goalSpec) {
+        session.reportSpec = session.goalSpec;
+        session.reportUrl = session.url;
+        session.reportTitle = session.title;
+        const { contextTokens, contextTurns, contextSource, todoProgress } = session;
+        session.reportContext = { contextTokens, contextTurns, contextSource, todoProgress };
+      }
       session.goalSpec = null;
+      session.pendingSend = undefined;
+      if (session.queueItemId) queueClaims.delete(session.queueItemId);
+      session.queueItemId = undefined;
+      session.steeringQueue = '';
+      session.sessionAllowList = [];
+      session.sessionAllowPath = undefined;
     }
     syncTabStateToContent(session);
     pushLog(
@@ -459,158 +542,200 @@ export default defineBackground(() => {
     }
     broadcastSnapshot(true, true);
 
-    // Goal Queue auto-advance: when a Goal completes, pop and launch the next queued Goal after 3s
-    if (status === 'completed' && queueAutoRun && goalQueue.length > 0) {
-      const { next, rest } = popNextGoal(goalQueue);
-      if (next) {
-        goalQueue = rest;
-        void saveGoalQueue(goalQueue, queueAutoRun);
-        pushLog(session, `队列自动接续：3 秒后开始下一个 Goal「${next.text.slice(0, 36)}…」`, 'ok');
-        broadcastSnapshot(true, true);
-        const targetTabId = session.tabId;
-        setTimeout(() => {
-          void runTabTask(targetTabId, () => startGoalForTab(targetTabId, next.text));
-        }, 3000);
-      }
+    const next = goalQueue[0];
+    if (
+      status === 'completed' &&
+      queueAutoRun &&
+      next &&
+      !next.needsReview &&
+      !advance &&
+      !queueClaims.has(next.id)
+    ) {
+      const { tabId, runId, pathname } = session;
+      const timer = setTimeout(() => {
+        void runTabTask(tabId, async () => {
+          if (advance?.timer !== timer) return;
+          cancelAdvance(tabId);
+          if (
+            !queueAutoRun ||
+            sessions.get(tabId) !== session ||
+            session.runId !== runId ||
+            session.status !== 'completed' ||
+            goalQueue[0]?.id !== next.id
+          )
+            return;
+          await startQueuedGoal(tabId, pathname, false, true);
+        }).catch(() => {});
+      }, 3000);
+      advance = { timer, tabId };
+      session.startPending = true;
+      pushLog(session, '队列将在 3 秒后接续，可关闭自动接续取消', 'info');
+      broadcastSnapshot(false);
     }
   }
 
   async function triggerNextRound(
     session: TabSessionState,
-    promptText: string,
-    label: string
+    action = chooseSend(session, cfgOf(session))
   ): Promise<boolean> {
-    if (sendingLocks.has(session.tabId)) return false;
-    sendingLocks.add(session.tabId);
+    const { tabId } = session;
+    assertCurrent(tabId);
+    if (sendingLocks.has(tabId)) return false;
     const config = cfgOf(session);
-
+    if (roundLimitReached(session, config)) {
+      session.pendingSend = action;
+      const limit = budgetStop(session, config);
+      stopSession(session, limit.status, limit.reason, true);
+      return false;
+    }
+    if (action.dispatched) {
+      stopSession(session, 'paused', '发送结果未知，请先核对原对话', true);
+      return false;
+    }
+    const operationId = crypto.randomUUID();
+    sendingLocks.set(tabId, operationId);
+    session.pendingSend = action;
     try {
-      if (config.taskModeOnly && !session.isTaskMode) {
-        stopSession(session, 'paused', '当前不在「任务」模式，已自动暂停', true);
+      if (!action.text.trim()) {
+        stopSession(session, 'paused', '待发送内容为空，请检查提示词');
         return false;
       }
-
-      // Quota guard check
-      const q = checkQuotaGuard(usage.data, config);
-      if (q.exceeded) {
-        const poolLabel = describeQuotaPool(q.pool);
-        if (config.autoResumeOnQuotaReset && q.wakeAt) {
-          session.quotaWakeAt = q.wakeAt;
-          const wakeClock = new Date(q.wakeAt).toLocaleString('zh-CN', {
-            month: '2-digit',
-            day: '2-digit',
-            hour: '2-digit',
-            minute: '2-digit',
-          });
-          chrome.alarms.create(`${ALARM_QUOTA_WAKE_PREFIX}${session.tabId}`, {
-            when: q.wakeAt,
-          });
-          stopSession(
-            session,
-            'waiting_quota',
-            `${poolLabel} 用量已达 ${q.currentPct}%（≥ ${q.limitPct}%），将在 ${wakeClock} 额度重置后自动续跑`,
-            true
-          );
-        } else {
-          stopSession(
-            session,
-            'paused',
-            `${poolLabel} 用量已达 ${q.currentPct}%（≥ ${q.limitPct}%），触发额度保护暂停`,
-            true
-          );
+      let data = usageService.usageForPath(session.pathname);
+      if (
+        (config.quotaGuardPct > 0 || config.weeklyQuotaGuardPct > 0) &&
+        !hasQuotaEvidence(data, session.pathname, config)
+      ) {
+        data = await usageService.refreshUsageQuota(session);
+        assertCurrent(tabId);
+        if (!hasQuotaEvidence(data, session.pathname, config)) {
+          waitForQuota(session, Date.now() + 120000, '原账号额度未知，稍后重新检查');
+          return false;
         }
+      }
+      const q = checkQuotaGuard(data, config);
+      if (q.exceeded) {
+        waitForQuota(
+          session,
+          q.wakeAt,
+          `${describeQuotaPool(q.pool)} 已用 ${q.currentPct}%，额度保护暂停`
+        );
         return false;
       }
-
-      const obs = await sendTabCommand<DomObservation>(session.tabId, { type: 'CMD_GET_OBS' });
-      if (!obs) {
+      const obs = await sendTabCommand<DomObservation>(tabId, { type: 'CMD_GET_OBS' });
+      if (!obs || obs.pathname !== session.lockedPath) {
+        stopSession(session, 'paused', '原对话尚未就绪，请切回原对话后继续');
+        return false;
+      }
+      if (config.taskModeOnly && !obs.isTaskMode) {
+        stopSession(session, 'paused', '当前不在「任务」模式，请切回后继续');
+        return false;
+      }
+      if (
+        obs.isGenerating ||
+        obs.approvalPrompt ||
+        (config.waitForSubagents && obs.runningSubagentsCount > 0)
+      ) {
+        enterCooldown(session, 2);
+        pushLog(session, '等待当前回复或审批结束，已保留待发送内容');
+        return false;
+      }
+      session.preSendModelSnapshot = `${obs.latestResponseCount}:${obs.latestResponseText.slice(-200)}`;
+      session.lastModelText = obs.latestResponseText;
+      session.sawGeneratingInTurn = false;
+      session.status = 'waiting_gen';
+      session.turnStartedAt = session.lastModelChangeAt = Date.now();
+      clearCooldown(session);
+      action.dispatched = true;
+      const item = goalQueue.find((g) => g.id === session.queueItemId);
+      if (item) {
+        item.needsReview = true;
+        await saveGoalQueue(goalQueue, queueAutoRun);
+        assertCurrent(tabId);
+      }
+      if (!(await saveRuntimeSessions(serializeSessionsRecord()))) {
+        assertCurrent(tabId);
+        action.dispatched = false;
+        stopSession(session, 'paused', '无法保存任务进度，未发送。请检查扩展存储');
+        return false;
+      }
+      assertCurrent(tabId);
+      broadcastSnapshot(false);
+      const sent = await sendTabCommand<{
+        ok: boolean;
+        error?: string;
+        pickedMcps?: string[];
+        queryId?: string;
+      }>(tabId, {
+        type: 'CMD_FILL_AND_SEND',
+        pathname: obs.pathname,
+        operationId,
+        taskOnly: config.taskModeOnly,
+        text: action.text,
+        mcpMention: config.mcpMention,
+        autoPickMention: config.autoPickMention,
+      });
+      if (!sent?.ok) {
+        const known = [
+          'CANCELLED',
+          'INPUT_NOT_EMPTY',
+          'PATH_CHANGED',
+          'BUSY',
+          '找不到聊天输入框',
+        ].includes(sent?.error || '');
+        action.dispatched = !known;
+        if (item && known) {
+          item.needsReview = false;
+          await saveGoalQueue(goalQueue, queueAutoRun);
+          assertCurrent(tabId);
+        }
         stopSession(
           session,
           'paused',
-          '无法连接到 Gemini 页面，请确认标签页未关闭或刷新页面',
+          !known
+            ? '发送结果未知，请核对原对话，避免重复发送'
+            : sent?.error === 'INPUT_NOT_EMPTY'
+              ? '输入框有草稿，已暂停并保留待发送内容'
+              : '页面状态变化，未发送，请检查输入框后继续',
           true
         );
         return false;
       }
-
-      const subagentsActive = Boolean(
-        config.waitForSubagents && (obs.runningSubagentsCount || 0) > 0
-      );
-      if (obs.isGenerating || subagentsActive) {
-        session.runningSubagentsCount = obs.runningSubagentsCount || 0;
-        session.status = 'waiting_gen';
-        session.sawGeneratingInTurn = true;
-        clearCooldown(session);
-        session.lastModelChangeAt = Date.now();
-        pushLog(
-          session,
-          subagentsActive
-            ? `发送前检测到 ${session.runningSubagentsCount} 个子智能体仍在运行，暂缓续跑并继续等待…`
-            : '发送前检测到模型仍在生成中，暂缓续跑并继续等待…',
-          'info'
-        );
-        broadcastSnapshot();
-        return false;
-      }
-
-      session.preSendModelSnapshot = `${obs.latestResponseCount}:${obs.latestResponseText.slice(-200)}`;
-      session.currentRound += 1;
-      session.status = 'waiting_gen';
-      session.sawGeneratingInTurn = false;
-      session.turnStartedAt = Date.now();
-      session.lastModelText = obs.latestResponseText;
+      session.entryQueryId = sent.queryId;
+      // Never settle observations sampled before submission was confirmed.
+      tabQueue.forget(tabId);
+      confirmSend(session, action);
+      session.consecutiveFailures = 0;
       session.lastModelChangeAt = Date.now();
-      clearCooldown(session);
-
-      pushLog(session, `第 ${session.currentRound} 轮：${label}`, 'info');
-      broadcastSnapshot();
-
-      const sendRes = await sendTabCommand<{ ok: boolean; error?: string; pickedMcps?: string[] }>(
-        session.tabId,
-        {
-          type: 'CMD_FILL_AND_SEND',
-          text: promptText,
-          mcpMention: config.mcpMention,
-          autoPickMention: config.autoPickMention,
-        }
-      );
-
-      if (!sendRes || !sendRes.ok) {
-        if (session.status !== 'waiting_gen') {
-          // User paused/stopped while the prompt was being filled: keep their decision
-          session.currentRound = Math.max(0, session.currentRound - 1);
-          return false;
-        }
-        const errCode = sendRes?.error || '发送指令失败';
-        if (errCode === 'INPUT_NOT_EMPTY') {
-          session.currentRound = Math.max(0, session.currentRound - 1);
-          stopSession(
-            session,
-            'paused',
-            '检测到输入框有未发送内容，已暂停自动续跑（避免覆盖草稿）'
-          );
-        } else {
-          session.consecutiveFailures += 1;
-          pushLog(session, `发送失败 (${session.consecutiveFailures}/2): ${errCode}`, 'error');
-          if (session.consecutiveFailures >= 2) {
-            stopSession(session, 'stopped', `连续发送失败，已停止：${errCode}`, true);
-          } else {
-            enterCooldown(session, Math.max(3, Number(config.cooldownSec) || 4));
-          }
-        }
-        return false;
-      } else {
-        session.consecutiveFailures = 0;
-        pushTimeline(session, 'send', `${label}：${promptText}`);
-        if (sendRes.pickedMcps && sendRes.pickedMcps.length > 0) {
-          pushLog(session, `已自动挂载 @MCP：${sendRes.pickedMcps.join(', ')}`, 'info');
-        }
-        return true;
+      pushLog(session, `第 ${session.currentRound} 轮：${action.label}`);
+      pushTimeline(session, 'send', action.label + '：' + action.text);
+      if (sent.pickedMcps?.length)
+        pushLog(session, '已挂载 @MCP：' + sent.pickedMcps.join(', '), 'ok');
+      if (item) {
+        queueClaims.delete(item.id);
+        session.queueItemId = undefined;
+        goalQueue = removeGoal(goalQueue, item.id);
+        await saveGoalQueue(goalQueue, queueAutoRun);
+        assertCurrent(tabId);
       }
+      return true;
+    } catch (error) {
+      assertCurrent(tabId);
+      stopSession(session, 'paused', '无法确认发送或保存进度，请核对原对话与队列', true);
+      return false;
     } finally {
-      sendingLocks.delete(session.tabId);
-      broadcastSnapshot();
+      sendingLocks.delete(tabId);
+      broadcastSnapshot(true, true);
     }
+  }
+
+  function waitForQuota(s: TabSessionState, when: number | null, reason: string) {
+    if (!when || !cfgOf(s).autoResumeOnQuotaReset) {
+      stopSession(s, 'paused', reason, true);
+      return;
+    }
+    s.quotaWakeAt = when;
+    chrome.alarms.create(ALARM_QUOTA_WAKE_PREFIX + s.tabId, { when });
+    stopSession(s, 'waiting_quota', reason, true);
   }
 
   async function processObservation(tabId: number, obs: DomObservation) {
@@ -619,6 +744,47 @@ export default defineBackground(() => {
     const pathChanged = Boolean(
       session.pathname && obs.pathname && session.pathname !== obs.pathname
     );
+    // A verified first send can turn /app into /app/<id> without switching chats.
+    const assignedPath = !!(
+      pathChanged &&
+      session.goalSpec &&
+      session.lockedPath === session.pathname &&
+      session.currentRound > 0 &&
+      session.status === 'waiting_gen' &&
+      session.entryQueryId &&
+      obs.latestQueryId === session.entryQueryId &&
+      !session.pendingSend &&
+      isConversationPathCompatible(session, obs.pathname)
+    );
+    if (pathChanged) {
+      const hadRules = session.sessionAllowList.length > 0;
+      if (!assignedPath) session.sessionAllowList = [];
+      session.sessionAllowPath = session.sessionAllowList.length ? obs.pathname : undefined;
+      session.pendingApproval = null;
+      session.lastAutoAllowed = null;
+      cancelAdvance(tabId);
+      if (hadRules) schedulePersistSessions();
+    }
+    if (session.goalSpec && session.lockedPath) {
+      if (session.handoffStage === 'navigating' && obs.pathname !== session.lockedPath) {
+        if (session.status === 'cooldown' && Date.now() > (session.cooldownUntil || 0) + 10000)
+          stopSession(session, 'paused', '新对话未就绪，交接已暂停');
+        return;
+      }
+      if (obs.pathname !== session.lockedPath) {
+        if (
+          session.status === 'waiting_gen' ||
+          session.status === 'cooldown' ||
+          session.status === 'waiting_approval'
+        ) {
+          session.resumeStatus = session.status;
+          stopSession(session, 'paused', '已切到其他对话，切回原对话后自动恢复');
+          session.pausedByPathSwitch = true;
+          broadcastSnapshot(true, true);
+        } else if (pathChanged) broadcastSnapshot(false);
+        return;
+      }
+    }
     const prevContextTokens = session.contextTokens || 0;
     const nextContextTokens = obs.contextTokens || 0;
 
@@ -678,7 +844,10 @@ export default defineBackground(() => {
       session.status === 'waiting_approval';
 
     // 0. Global MCP / Tool Approval Guard (runs both during Goal mode and globally when enabled)
-    if (isRunning || config.globalAutoApproval) {
+    if (
+      isRunning ||
+      (config.globalAutoApproval && !session.goalSpec && session.status !== 'stopped')
+    ) {
       if (obs.approvalPrompt) {
         const prompt = obs.approvalPrompt;
         const alreadyPendingSame = session.pendingApproval?.id === prompt.id;
@@ -694,48 +863,61 @@ export default defineBackground(() => {
         const evalRes = evaluateToolApproval(
           prompt.toolName,
           prompt.summary,
-          config,
+          config.planFirstMode &&
+            !session.planApproved &&
+            isRunning &&
+            config.approvalMode !== 'auto_all'
+            ? { ...config, approvalMode: 'manual_all' }
+            : config,
           session.sessionAllowList,
           prompt.rawText
         );
 
         if (evalRes.action === 'allow') {
-          const clicked = await sendTabCommand<{ ok: boolean }>(tabId, {
+          const allowAction = config.approvalClickAction || 'allow_once';
+          const clicked = await sendTabCommand<{ ok: boolean; clickedLabel?: string }>(tabId, {
             type: 'CMD_CLICK_APPROVAL',
+            promptId: prompt.id,
+            pathname: obs.pathname,
             decision: 'allow',
+            allowAction,
           });
           if (clicked?.ok) {
             session.lastAutoAllowed = { id: prompt.id, at: Date.now() };
+            const clickNote = clicked.clickedLabel ? ` · 点击「${clicked.clickedLabel}」` : '';
             pushLog(
               session,
-              `${isRunning ? '自动放行' : '全局自动放行'}工具「${prompt.toolName.slice(0, 40)}」(${evalRes.matchedRule})`,
+              `${isRunning ? '自动放行' : '全局自动放行'}工具「${prompt.toolName.slice(0, 40)}」(${evalRes.matchedRule}${clickNote})`,
               'ok'
             );
             pushTimeline(
               session,
               'approval',
-              `自动放行 ${prompt.toolName} (${evalRes.matchedRule})`
+              `自动放行 ${prompt.toolName} (${evalRes.matchedRule}${clickNote})`
             );
             session.pendingApproval = null;
             if (isRunning) {
               session.lastModelChangeAt = Date.now();
-              session.status = 'waiting_gen';
+              if (session.pendingSend) enterCooldown(session, 1);
+              else session.status = 'waiting_gen';
             }
             broadcastSnapshot();
             return;
           }
-        } else {
+        }
+        {
           session.pendingApproval = {
             id: prompt.id,
             toolName: prompt.toolName,
             summary: prompt.summary,
             rawText: prompt.rawText,
-            matchedRule: evalRes.matchedRule,
+            matchedRule:
+              evalRes.action === 'allow' ? '未确认页面操作，请手动核对' : evalRes.matchedRule,
             riskLevel: evalRes.riskLevel === 'high' ? 'high' : 'unknown',
             detectedAt: Date.now(),
           };
           const approvalNotifyOpts = {
-            id: `${NOTIFY_APPROVAL_PREFIX}${tabId}`,
+            id: `${NOTIFY_APPROVAL_PREFIX}${tabId}:${prompt.id}`,
             buttons: [{ title: '放行一次' }, { title: '拒绝' }],
           };
           if (isRunning) {
@@ -755,7 +937,8 @@ export default defineBackground(() => {
         session.pendingApproval = null;
         if (session.status === 'waiting_approval') {
           pushLog(session, '检测到页面权限卡片已手动处理，恢复等待本轮生成', 'info');
-          session.status = 'waiting_gen';
+          if (session.pendingSend) enterCooldown(session, 1);
+          else session.status = 'waiting_gen';
           session.lastModelChangeAt = Date.now();
         }
         broadcastSnapshot();
@@ -771,33 +954,19 @@ export default defineBackground(() => {
         isConversationPathCompatible(session, obs.pathname)
       ) {
         session.pausedByPathSwitch = false;
-        session.status = 'waiting_gen';
+        if (session.pendingSend || session.resumeStatus === 'cooldown') enterCooldown(session, 1);
+        else session.status = 'waiting_gen';
+        syncTabStateToContent(session);
         session.stopReason = '';
         session.lastModelChangeAt = Date.now();
         pushLog(session, '已切回原对话，Goal 自动恢复监控与续跑', 'ok');
         broadcastSnapshot(true, true);
-        // Fall through to process current observation immediately
+        // Re-evaluate cards on the next heartbeat before settlement.
+        return;
       } else {
         if (obsChanged) broadcastSnapshot(false);
         return;
       }
-    }
-
-    // 1. Check conversation path lock (prevent sending prompts into the wrong chat on the same tab)
-    // Skip while navigating to a new chat for context handoff so pre-unload heartbeats don't pause us.
-    if (
-      session.handoffStage !== 'navigating' &&
-      !isConversationPathCompatible(session, obs.pathname)
-    ) {
-      stopSession(
-        session,
-        'paused',
-        '已切到其他对话，为防把续跑指令发错对话已暂挂（切回原对话自动恢复，或新开标签页看其他对话）',
-        false
-      );
-      session.pausedByPathSwitch = true;
-      schedulePersistSessions(true);
-      return;
     }
 
     if (config.taskModeOnly && !obs.isTaskMode && !session.verifiedTaskPath) {
@@ -816,7 +985,7 @@ export default defineBackground(() => {
           'warn'
         );
         if (obs.hasRetryButton) {
-          await sendTabCommand(tabId, { type: 'CMD_CLICK_RETRY' });
+          await sendTabCommand(tabId, { type: 'CMD_CLICK_RETRY', pathname: obs.pathname });
           session.turnStartedAt = Date.now();
           session.lastModelChangeAt = Date.now();
           broadcastSnapshot();
@@ -962,7 +1131,10 @@ export default defineBackground(() => {
           const nextPath = `${prefixMatch ? prefixMatch[1] : ''}/app`;
           session.lockedPath = nextPath;
           session.verifiedTaskPath = nextPath;
-          const navRes = await sendTabCommand<{ ok: boolean }>(tabId, { type: 'CMD_NEW_CHAT' });
+          const navRes = await sendTabCommand<{ ok: boolean }>(tabId, {
+            type: 'CMD_NEW_CHAT',
+            pathname: obs.pathname,
+          });
           if (!navRes?.ok) {
             session.handoffStage = null;
             session.steeringQueue = buildHandoffResumePrompt(outcome.summary, config);
@@ -989,6 +1161,10 @@ export default defineBackground(() => {
 
     // 5. Cooldown countdown
     if (session.status === 'cooldown') {
+      if (session.pendingSend && (obs.isGenerating || waitingSubagents || obs.approvalPrompt)) {
+        if (!cooldownTimers.has(tabId)) scheduleCooldownWake(tabId, Date.now() + 2000);
+        return;
+      }
       if (obs.isGenerating || waitingSubagents) {
         session.status = 'waiting_gen';
         session.sawGeneratingInTurn = true;
@@ -1000,7 +1176,12 @@ export default defineBackground(() => {
 
       // If the response text grew during cooldown (e.g. trailing [GOAL_DONE] / [PLAN_READY] finished rendering
       // after a brief streaming pause), bounce back to waiting_gen so it settles cleanly instead of double-sending.
-      if (obs.latestResponseText && obs.latestResponseText !== session.lastModelText) {
+      if (
+        !session.pendingSend &&
+        !session.handoffStage &&
+        obs.latestResponseText &&
+        obs.latestResponseText !== session.lastModelText
+      ) {
         session.lastModelText = obs.latestResponseText;
         session.lastModelChangeAt = Date.now();
         session.status = 'waiting_gen';
@@ -1020,62 +1201,14 @@ export default defineBackground(() => {
       session.cooldownLeft = secondsUntil(session.cooldownUntil);
       if (remainingMs <= 0) {
         clearCooldownTimer(tabId);
-        // Priority: handoff_resume > verification > handoff_request > steering > continue
-        const nextKind = pickNextPromptKind(session, config);
-        if (nextKind === 'handoff_resume') {
-          if (config.taskModeOnly && !session.isTaskMode) {
-            const sw = await sendTabCommand<{ ok: boolean }>(tabId, {
-              type: 'CMD_SWITCH_TASK_MODE',
-            });
-            if (sw?.ok) {
-              session.isTaskMode = true;
-              await new Promise((r) => setTimeout(r, 400));
-            }
-          }
-          const sent = await triggerNextRound(
-            session,
-            buildHandoffResumePrompt(session.handoffSummary || '', config),
-            '在新对话注入交接摘要继续执行'
-          );
-          if (sent) {
-            session.handoffStage = null;
-            session.handoffSummary = '';
-            session.handoffCount = (session.handoffCount || 0) + 1;
-            session.recentResponses = [];
-            session.consecutiveLoopHits = 0;
-            session.contextTokens = 0;
-            pushLog(session, `上下文自动交接完成（第 ${session.handoffCount} 次）`, 'ok');
-            pushTimeline(session, 'handoff', `新对话注入摘要完成（第 ${session.handoffCount} 次）`);
-            broadcastSnapshot(true, true);
-          }
-        } else if (nextKind === 'verification') {
-          await triggerNextRound(
-            session,
-            buildVerificationPrompt(config),
-            '发送独立子 Agent 交叉验收指令'
-          );
-        } else if (nextKind === 'handoff_request') {
-          const sent = await triggerNextRound(
-            session,
-            buildHandoffRequestPrompt(config),
-            `上下文已达 ${session.contextTokens} tokens，请求生成交接摘要`
-          );
-          if (sent) {
-            session.handoffStage = 'requested';
-            broadcastSnapshot(true, true);
-          }
-        } else if (nextKind === 'steering') {
-          const steer = session.steeringQueue.trim();
-          session.steeringQueue = '';
-          await triggerNextRound(session, steer, '发送插队纠偏指令');
-        } else {
-          const awaitingPlan = Boolean(config.planFirstMode && !session.planApproved);
-          await triggerNextRound(
-            session,
-            buildContinuePrompt(config, session.currentRound + 1, true, awaitingPlan),
-            awaitingPlan ? '自动续跑（继续完成只读调研方案）' : '自动发送续跑指令'
-          );
+        if (session.handoffStage === 'navigating' && config.taskModeOnly && !obs.isTaskMode) {
+          const result = await sendTabCommand<{ ok: boolean }>(tabId, {
+            type: 'CMD_SWITCH_TASK_MODE',
+            pathname: obs.pathname,
+          });
+          if (result?.ok) await new Promise((r) => setTimeout(r, 400));
         }
+        await triggerNextRound(session);
       } else {
         // Timers are lost when the service worker restarts; make sure a wake-up is pending.
         if (!cooldownTimers.has(tabId)) scheduleCooldownWake(tabId, session.cooldownUntil);
@@ -1085,173 +1218,202 @@ export default defineBackground(() => {
   }
 
   // ==================== Panel Actions ====================
-  async function startGoalForTab(tabId: number, overrideGoal?: string) {
-    const obs = await sendTabCommand<DomObservation>(tabId, { type: 'CMD_GET_OBS' });
-    if (!obs) {
-      const s = getOrCreateSession(tabId);
-      pushLog(s, '未能连接当前标签页，请确认已打开 gemini.google.com 并刷新页面', 'error');
-      broadcastSnapshot();
-      return;
-    }
-
-    const session = getOrCreateSession(tabId, obs.url, obs.title);
-    session.isTaskMode = obs.isTaskMode;
-
-    if (!obs.isTaskMode) {
-      const sw = await sendTabCommand<{ ok: boolean }>(tabId, { type: 'CMD_SWITCH_TASK_MODE' });
-      if (sw?.ok) {
-        pushLog(session, '已自动切换到「任务」模式', 'info');
-        session.isTaskMode = true;
-        await new Promise((r) => setTimeout(r, 350));
-      } else if (config.taskModeOnly) {
-        const msg =
-          '当前对话不是「任务」模式且无法切换，请新建任务模式对话后再启动 Goal（或关闭「仅任务模式」）';
-        stopSession(session, 'paused', msg);
-        notifyUser('Bri-Web-Agent：当前不是任务模式', msg);
-        return;
-      } else {
-        const warnMsg =
-          '提醒：当前对话不是「任务」模式（已有普通对话无法自动切换），已继续在普通对话中运行 Goal';
-        pushLog(session, warnMsg, 'warn');
-        notifyUser('Bri-Web-Agent：非任务模式对话提醒', warnMsg);
-      }
-    }
-
-    session.currentRound = 0;
-    session.stopReason = '';
-    session.pausedByPathSwitch = false;
-    // Freeze Goal-scoped settings for this tab (global config + per-tab mode overrides)
-    // so later global/other-tab edits never change this Goal mid-run.
-    const effectiveStartCfg = resolveEffectiveTabConfig(config, session.tabOverrides);
-    session.goalSpec = snapshotGoalSpec(effectiveStartCfg);
-    syncTabStateToContent(session, true);
-    if (overrideGoal !== undefined) {
-      session.goalSpec.initialGoal = overrideGoal;
-    }
-    const goalCfg = cfgOf(session);
-    session.extraRounds = 0;
-    session.handoffStage = null;
-    session.handoffSummary = '';
-    session.handoffCount = 0;
-    session.timeline = [];
-    session.consecutiveFailures = 0;
-    session.consecutiveRetries = 0;
-    session.consecutiveLoopHits = 0;
-    session.recentResponses = [];
-    session.verificationTriggered = false;
-    const initial = (goalCfg.initialGoal || '').trim();
-    const takeoverAfterPlan =
-      !initial &&
-      goalCfg.planFirstMode &&
-      Boolean(
-        obs.latestResponseText &&
-        checkKeywordMatch(obs.latestResponseText, goalCfg.planPauseKeyword, goalCfg)
-      );
-    session.planApproved = !goalCfg.planFirstMode || takeoverAfterPlan;
-    session.pendingApproval = null;
-    session.quotaWakeAt = null;
-    session.lockedPath = obs.pathname;
-    if (session.isTaskMode) {
-      session.verifiedTaskPath = obs.pathname;
-    }
-
-    if (initial) {
-      const modes = [
-        goalCfg.planFirstMode ? '先出计划' : '',
-        goalCfg.orchestratorParallelMode ? '主从并行' : '',
-      ].filter(Boolean);
-      const label = modes.length > 0 ? `发送初始目标（${modes.join(' + ')}）` : '发送初始目标';
-      await triggerNextRound(session, buildStartPrompt(goalCfg), label);
-    } else if (
-      obs.isGenerating ||
-      (goalCfg.waitForSubagents && (obs.runningSubagentsCount || 0) > 0)
-    ) {
-      session.currentRound = 1;
-      session.runningSubagentsCount = obs.runningSubagentsCount || 0;
-      session.status = 'waiting_gen';
-      session.sawGeneratingInTurn = true;
-      session.turnStartedAt = Date.now();
-      session.lastModelText = obs.latestResponseText;
-      session.lastModelChangeAt = Date.now();
-      session.preSendModelSnapshot = '';
-      pushLog(
-        session,
-        session.runningSubagentsCount > 0
-          ? `已接管当前进行中的任务（检测到 ${session.runningSubagentsCount} 个子智能体正在运行），等待完成后自动续跑`
-          : '已接管当前进行中的任务（记为第 1 轮），等待完成后自动续跑',
-        'ok'
-      );
-      broadcastSnapshot();
-    } else {
-      const takeoverPrompt = takeoverAfterPlan
-        ? buildContinuePrompt(goalCfg, 1, true, false)
-        : buildStartPrompt(goalCfg);
-      await triggerNextRound(
-        session,
-        takeoverPrompt,
-        takeoverAfterPlan ? '接管已就绪方案并开始第 1 轮执行' : '直接接管并发送第 1 轮续跑'
-      );
+  async function startQueuedGoal(
+    tabId: number,
+    pathname: string,
+    retryUnconfirmed = false,
+    automatic = false
+  ) {
+    const next = goalQueue[0];
+    if (!next || (next.needsReview && !retryUnconfirmed) || queueClaims.has(next.id)) return false;
+    queueClaims.set(next.id, tabId);
+    try {
+      return await startGoalForTab(tabId, pathname, next.text, next.id, undefined, automatic);
+    } finally {
+      if (sessions.get(tabId)?.queueItemId !== next.id) queueClaims.delete(next.id);
     }
   }
 
-  async function resumeGoalForTab(tabId: number, immediate = false, refreshGoalSpec = false) {
-    const session = sessions.get(tabId);
-    if (!session) return;
-    if (refreshGoalSpec) {
-      // Manual resume = explicit user intent: apply the latest global config to this Goal
-      // (extraRounds granted by review rejection are kept).
-      session.goalSpec = snapshotGoalSpec(getGlobalConfig());
-      pushLog(session, '已按当前配置更新本 Goal 参数', 'info');
+  async function startGoalForTab(
+    tabId: number,
+    pathname: string,
+    overrideGoal?: string,
+    queueItemId?: string,
+    overrides?: TabSessionState['tabOverrides'],
+    automatic = false
+  ) {
+    const s = getOrCreateSession(tabId);
+    if (isEmergencyStoppable(s.status) || starts.has(tabId)) return false;
+    cancelAdvance(tabId);
+    starts.add(tabId);
+    s.startPending = true;
+    broadcastSnapshot(false);
+    try {
+      const obs = await sendTabCommand<DomObservation>(tabId, { type: 'CMD_GET_OBS' });
+      if (!obs || obs.pathname !== pathname || obs.approvalPrompt) {
+        pushLog(s, '启动失败，请检查原对话是否就绪或仍有待审批请求', 'warn');
+        broadcastSnapshot();
+        return false;
+      }
+      if (automatic && !queueAutoRun) return false;
+      if (queueItemId && goalQueue[0]?.id !== queueItemId) return false;
+      s.startPending = false;
+      const tabOverrides = { ...s.tabOverrides, ...overrides };
+      const goalSpec = snapshotGoalSpec(resolveEffectiveTabConfig(config, tabOverrides));
+      if (overrideGoal !== undefined) goalSpec.initialGoal = overrideGoal;
+      Object.assign(s, createInitialSession(tabId, obs.url, obs.title), {
+        pathname,
+        lockedPath: pathname,
+        sessionAllowList: s.sessionAllowPath === pathname ? s.sessionAllowList : [],
+        sessionAllowPath: s.sessionAllowPath === pathname ? pathname : undefined,
+        isTaskMode: obs.isTaskMode,
+        verifiedTaskPath: obs.isTaskMode ? pathname : null,
+        tabOverrides,
+        goalSpec,
+        queueItemId,
+        entryQueryId: obs.latestQueryId,
+        runId: crypto.randomUUID(),
+        reportSpec: undefined,
+        reportUrl: undefined,
+        reportTitle: undefined,
+        reportContext: undefined,
+        pendingSend: undefined,
+        decisionId: undefined,
+        verificationRequested: false,
+        resumeStatus: undefined,
+      });
+      lastTodoParsedText.delete(tabId);
+      const c = cfgOf(s);
+      const initial = c.initialGoal.trim();
+      const takeoverAfterPlan =
+        !initial &&
+        c.planFirstMode &&
+        Boolean(
+          checkKeywordMatch(obs.latestSignalText ?? obs.latestResponseText, c.planPauseKeyword, c)
+        );
+      s.planApproved = !c.planFirstMode;
+      if (takeoverAfterPlan) {
+        stopSession(s, 'pending_plan', '已有方案，请确认后开始执行');
+        return true;
+      }
+      const takeover =
+        !initial && (obs.isGenerating || (c.waitForSubagents && obs.runningSubagentsCount > 0));
+      s.status = 'waiting_gen';
+      if (!takeover)
+        s.pendingSend = {
+          kind: 'start',
+          text: buildStartPrompt(c),
+          label: initial ? '发送初始目标' : '接管并发送首轮',
+        };
+      syncTabStateToContent(s);
+      broadcastSnapshot(true, true);
+      if (!obs.isTaskMode) {
+        const sw = await sendTabCommand<{ ok: boolean }>(tabId, {
+          type: 'CMD_SWITCH_TASK_MODE',
+          pathname,
+        });
+        if (sw?.ok) {
+          await new Promise((r) => setTimeout(r, 350));
+          assertCurrent(tabId);
+          s.isTaskMode = true;
+          s.verifiedTaskPath = pathname;
+        } else if (c.taskModeOnly) {
+          stopSession(s, 'paused', '无法切换任务模式，请在原对话切换后继续', true);
+          return false;
+        } else pushLog(s, '将在普通对话中运行 Goal', 'warn');
+      }
+      if (takeover) {
+        s.currentRound = 1;
+        s.sawGeneratingInTurn = true;
+        s.turnStartedAt = s.lastModelChangeAt = Date.now();
+        s.lastModelText = obs.latestResponseText;
+        pushLog(s, '已接管当前生成中的任务', 'ok');
+        broadcastSnapshot(true, true);
+        return true;
+      }
+      const sent = await triggerNextRound(s);
+      return sent || ['waiting_quota', 'cooldown'].includes(s.status);
+    } finally {
+      starts.delete(tabId);
+      if (s.startPending) {
+        s.startPending = false;
+        broadcastSnapshot(false);
+      }
     }
-    const config = cfgOf(session);
+  }
+
+  async function resumeGoalForTab(
+    tabId: number,
+    source: 'manual' | 'decision' | 'quota',
+    retryUnconfirmed = false,
+    extend = false
+  ) {
+    const s = sessions.get(tabId);
+    if (!s || !s.goalSpec) return false;
+    if (source === 'manual' && s.status !== 'paused') return false;
+    if (source === 'quota' && s.status !== 'waiting_quota') return false;
+    if (s.pendingSend?.dispatched && !retryUnconfirmed) return false;
     const obs = await sendTabCommand<DomObservation>(tabId, { type: 'CMD_GET_OBS' });
-    if (!obs) {
-      pushLog(session, '标签页无响应，无法恢复', 'error');
-      broadcastSnapshot();
-      return;
+    if (!obs || obs.pathname !== s.lockedPath) {
+      stopSession(s, 'paused', '请先切回原对话，未发送任何内容', true);
+      return false;
     }
-
-    if (session.status === 'pending_plan') {
-      session.planApproved = true;
+    if (source === 'manual') {
+      // Preserve the original goal, including slash/queue goals, and the frozen workflow.
+      if (s.pendingSend?.dispatched) s.pendingSend.dispatched = false;
+      if (extend && roundLimitReached(s, cfgOf(s))) s.extraRounds = (s.extraRounds || 0) + 3;
     }
-    session.lockedPath = obs.pathname;
-    if (obs.isTaskMode) session.verifiedTaskPath = obs.pathname;
-    session.stopReason = '';
-    session.pausedByPathSwitch = false;
-    session.consecutiveLoopHits = 0;
-    session.consecutiveRetries = 0;
-    session.pendingStallRecovery = false;
-    session.quotaWakeAt = null;
-
-    if (obs.isGenerating || (config.waitForSubagents && (obs.runningSubagentsCount || 0) > 0)) {
-      session.runningSubagentsCount = obs.runningSubagentsCount || 0;
-      session.status = 'waiting_gen';
-      session.sawGeneratingInTurn = true;
-      session.turnStartedAt = Date.now();
-      session.lastModelChangeAt = Date.now();
-      pushLog(
-        session,
-        session.runningSubagentsCount > 0
-          ? `已恢复 Goal，检测到 ${session.runningSubagentsCount} 个子智能体正在运行，等待完成后再续跑`
-          : '已恢复 Goal，等待当前生成结束后自动续跑',
-        'ok'
-      );
-      broadcastSnapshot(true, true);
-    } else if (immediate && session.steeringQueue.trim()) {
-      const steer = session.steeringQueue.trim();
-      session.steeringQueue = '';
-      await triggerNextRound(session, steer, '发送人工确认/纠偏指令');
+    const c = cfgOf(s);
+    s.isTaskMode = obs.isTaskMode;
+    if (obs.isTaskMode) s.verifiedTaskPath = obs.pathname;
+    s.stopReason = '';
+    s.pausedByPathSwitch = false;
+    s.consecutiveLoopHits = 0;
+    s.consecutiveRetries = 0;
+    s.pendingStallRecovery = false;
+    s.quotaWakeAt = null;
+    s.decisionId = undefined;
+    syncTabStateToContent(s, true);
+    if (source === 'decision' && s.steeringQueue.trim()) {
+      return triggerNextRound(s, {
+        kind: 'steering',
+        text: s.steeringQueue.trim(),
+        label: '人工确认或纠偏',
+      });
+    }
+    if (
+      !s.pendingSend &&
+      (obs.isGenerating || (c.waitForSubagents && obs.runningSubagentsCount > 0))
+    ) {
+      s.status = 'waiting_gen';
+      s.sawGeneratingInTurn = true;
+      s.turnStartedAt = s.lastModelChangeAt = Date.now();
+      pushLog(s, '已恢复，等待当前生成结束', 'ok');
     } else {
-      enterCooldown(session, immediate ? 1 : Math.max(1, Number(config.cooldownSec) || 4));
-      pushLog(session, `已恢复 Goal，${session.cooldownLeft} 秒后进入下一轮`, 'ok');
-      broadcastSnapshot(true, true);
+      enterCooldown(s, c.cooldownSec);
+      pushLog(s, '已恢复，准备发送下一轮', 'ok');
     }
+    broadcastSnapshot(true, true);
+    return true;
+  }
+
+  function interrupt(s: TabSessionState, stop: boolean, reason: string) {
+    invalidate(s.tabId);
+    s.startPending = false;
+    if (
+      !stop &&
+      !['waiting_gen', 'cooldown', 'waiting_quota', 'waiting_approval'].includes(s.status)
+    )
+      return;
+    if (stop && !starts.has(s.tabId) && !isEmergencyStoppable(s.status)) return;
+    stopSession(s, stop ? 'stopped' : 'paused', reason);
   }
 
   // ==================== Event Listeners ====================
   chrome.runtime.onConnect.addListener((port) => {
     if (port.name === 'gwa-sidepanel' || port.name === 'gwa-overlay') {
       let added = false;
+      let disconnected = false;
       let pendingSubscribe: number[] | null = null;
       port.onMessage.addListener((m: { type?: string; tabIds?: unknown }) => {
         if (m?.type !== 'SUBSCRIBE' || !Array.isArray(m.tabIds)) return;
@@ -1260,10 +1422,12 @@ export default defineBackground(() => {
         else pendingSubscribe = ids;
       });
       port.onDisconnect.addListener(() => {
+        disconnected = true;
         added = false;
         hub.removePort(port);
       });
       initOnce().then(() => {
+        if (disconnected) return;
         hub.addPort(port);
         added = true;
         if (pendingSubscribe) hub.subscribe(port, pendingSubscribe);
@@ -1271,8 +1435,10 @@ export default defineBackground(() => {
     } else if (port.name === 'gwa-content-keepalive') {
       const tabId = port.sender?.tab?.id;
       if (typeof tabId === 'number') {
-        const s = sessions.get(tabId);
-        if (s) syncTabStateToContent(s);
+        void initOnce().then(() => {
+          const s = sessions.get(tabId);
+          if (s) syncTabStateToContent(s);
+        });
       }
       port.onMessage.addListener(() => {
         // Keep SW alive
@@ -1323,6 +1489,25 @@ export default defineBackground(() => {
               }
             : { id: 'usage_api', label: '额度接口', level: 'warn', detail: '尚未获取到额度数据' }
       );
+      const shortcuts = await chrome.commands?.getAll?.().catch(() => []);
+      const commands: Record<string, string> = {
+        'pause-goal': '暂停',
+        'resume-goal': '继续',
+        'stop-all-goals': '全局急停',
+      };
+      const keys = Object.entries(commands).map(([name, label]) => ({
+        label,
+        key: shortcuts?.find((c) => c.name === name)?.shortcut,
+      }));
+      const missing = keys.some((k) => !k.key);
+      items.push({
+        id: 'shortcuts',
+        label: '快捷键',
+        level: missing ? 'warn' : 'ok',
+        detail:
+          keys.map((k) => k.label + ' ' + (k.key || '未绑定')).join(' · ') +
+          (missing ? '。请在扩展快捷键页检查冲突或绑定' : ''),
+      });
       const report: HealthReport = {
         checkedAt: Date.now(),
         url: res?.report?.url || '',
@@ -1356,148 +1541,153 @@ export default defineBackground(() => {
       return { ok: true };
     },
     PANEL_START_GOAL: async (msg) => {
-      await startGoalForTab(msg.tabId);
-      return { ok: true };
+      return { ok: await startGoalForTab(msg.tabId, msg.pathname) };
     },
     PANEL_PAUSE_GOAL: async (msg) => {
       const s = sessions.get(msg.tabId);
-      if (s) stopSession(s, 'paused', '用户已手动暂停 Goal');
+      if (s) interrupt(s, false, '用户已手动暂停 Goal');
       return { ok: true };
     },
     PANEL_RESUME_GOAL: async (msg) => {
-      await resumeGoalForTab(msg.tabId, false, true);
-      return { ok: true };
+      return { ok: await resumeGoalForTab(msg.tabId, 'manual', msg.retryUnconfirmed, msg.extend) };
     },
     PANEL_STOP_GOAL: async (msg) => {
       const s = sessions.get(msg.tabId);
-      if (s) stopSession(s, 'stopped', msg.reason || '用户已手动停止 Goal');
+      if (s) interrupt(s, true, msg.reason || '用户已手动停止 Goal');
       return { ok: true };
     },
     PANEL_STOP_ALL: async (_msg) => {
-      for (const s of sessions.values()) {
-        if (isEmergencyStoppable(s.status)) {
-          stopSession(s, 'stopped', '全局急停：已停止所有未结束的 Agent');
-        }
-      }
+      cancelAdvance();
+      for (const s of sessions.values()) interrupt(s, true, '全局急停：已停止后续自动操作');
       return { ok: true };
     },
     PANEL_SET_STEERING: async (msg) => {
       const s = getOrCreateSession(msg.tabId);
+      if (s.pendingSend?.kind === 'steering' && !s.pendingSend.dispatched)
+        s.pendingSend = undefined;
+      if (s.pendingSend?.kind === 'continue' && !s.pendingSend.dispatched && msg.text.trim())
+        s.pendingSend = undefined;
       s.steeringQueue = msg.text;
       if (msg.text.trim()) {
         pushLog(s, `已排入下轮纠偏指令：${msg.text.trim().slice(0, 40)}…`, 'info');
       } else {
         pushLog(s, '已清空下轮纠偏指令', 'info');
       }
-      broadcastSnapshot();
+      broadcastSnapshot(true, true);
       return { ok: true };
     },
     PANEL_APPROVAL_DECISION: async (msg) => {
       const s = sessions.get(msg.tabId);
-      if (!s || !s.pendingApproval) {
+      const pending = s?.pendingApproval;
+      if (
+        !s ||
+        !pending ||
+        pending.id !== msg.promptId ||
+        (s.goalSpec && s.lockedPath !== s.pathname)
+      )
+        return { ok: false };
+      const waiting = s.status === 'waiting_approval';
+      if (!waiting && (s.goalSpec || !config.globalAutoApproval)) return { ok: false };
+      if (msg.decision === 'allow_session' && pending.riskLevel === 'high') return { ok: false };
+      if (!['deny', 'allow_session', 'allow_once'].includes(msg.decision)) return { ok: false };
+      const deny = msg.decision === 'deny';
+      const res = await sendTabCommand<{ ok: boolean }>(msg.tabId, {
+        type: 'CMD_CLICK_APPROVAL',
+        decision: deny ? 'deny' : 'allow',
+        allowAction: deny ? undefined : 'allow_once',
+        promptId: pending.id,
+        pathname: s.pathname,
+      });
+      if (!res?.ok || s.pendingApproval?.id !== pending.id) {
+        pushLog(s, '未确认审批结果，未修改授权。请核对原页面', 'warn');
+        broadcastSnapshot(false);
         return { ok: false };
       }
-      const wasGoalWaiting = s.status === 'waiting_approval';
-      const promptId = s.pendingApproval.id;
-      const toolName = s.pendingApproval.toolName;
-      const sessionCfg = cfgOf(s);
-      if (msg.decision === 'allow_once' || msg.decision === 'allow_session') {
-        let allowLabel = toolName;
-        if (msg.decision === 'allow_session') {
-          const pending = s.pendingApproval;
-          const { rule, label } = buildSessionAllowRule(
-            toolName,
-            pending.rawText || pending.summary
-          );
-          allowLabel = label;
-          if (rule && !s.sessionAllowList.includes(rule)) {
-            s.sessionAllowList.push(rule);
-          }
+      let label = pending.toolName;
+      if (msg.decision === 'allow_session') {
+        const allow = buildSessionAllowRule(label, pending.rawText || pending.summary);
+        label = allow.label;
+        if (
+          allow.rule &&
+          !s.sessionAllowList.some((rule) => rule.toLowerCase() === allow.rule.toLowerCase())
+        ) {
+          s.sessionAllowList.push(allow.rule);
+          s.sessionAllowPath = s.pathname;
         }
-        const res = await sendTabCommand<{ ok: boolean }>(msg.tabId, {
-          type: 'CMD_CLICK_APPROVAL',
-          decision: 'allow',
-        });
-        s.lastAutoAllowed = { id: promptId, at: Date.now() };
-        s.pendingApproval = null;
-        if (wasGoalWaiting) {
+      }
+      s.lastAutoAllowed = { id: pending.id, at: Date.now() };
+      s.pendingApproval = null;
+      const description =
+        (deny ? '拒绝' : msg.decision === 'allow_once' ? '放行一次' : '本会话放行') + ' ' + label;
+      pushLog(s, description, deny ? 'warn' : 'ok');
+      pushTimeline(s, 'approval', description);
+      if (waiting) {
+        s.stopReason = '';
+        if (deny && !msg.denyFeedback?.trim()) stopSession(s, 'paused', '已拒绝工具，Goal 已暂停');
+        else if (deny || s.pendingSend) {
+          if (deny)
+            s.steeringQueue = [s.steeringQueue, '【人工拒绝工具】' + msg.denyFeedback?.trim()]
+              .filter(Boolean)
+              .join('\n');
+          enterCooldown(s, cfgOf(s).cooldownSec);
+        } else {
           s.status = 'waiting_gen';
           s.lastModelChangeAt = Date.now();
         }
-        if (res?.ok) {
-          pushLog(
-            s,
-            msg.decision === 'allow_session'
-              ? `人工放行并加入本会话白名单：${allowLabel}`
-              : `人工放行一次：${toolName}`,
-            'ok'
-          );
-          pushTimeline(
-            s,
-            'approval',
-            msg.decision === 'allow_session'
-              ? `人工放行（会话白名单）${allowLabel}`
-              : `人工放行一次 ${toolName}`
-          );
-        } else {
-          pushLog(s, '未找到页面上的允许按钮（可能已被手动处理）', 'warn');
-        }
-      } else {
-        await sendTabCommand(msg.tabId, { type: 'CMD_CLICK_APPROVAL', decision: 'deny' });
-        s.lastAutoAllowed = { id: promptId, at: Date.now() };
-        s.pendingApproval = null;
-        pushTimeline(s, 'approval', `人工拒绝 ${toolName}`);
-        if (wasGoalWaiting) {
-          if (msg.denyFeedback?.trim()) {
-            s.steeringQueue = `【人工拒绝了工具「${toolName}」】原因：${msg.denyFeedback.trim()}。请换一种安全方式继续。`;
-            enterCooldown(s, Math.max(2, sessionCfg.cooldownSec));
-            pushLog(s, `人工拒绝工具「${toolName}」，已附说明自动继续`, 'warn');
-          } else {
-            stopSession(s, 'paused', `人工拒绝了工具「${toolName}」，Goal 已暂停`);
-          }
-        } else {
-          pushLog(s, `全局审批：人工拒绝工具「${toolName}」`, 'warn');
-        }
       }
-      broadcastSnapshot();
+      broadcastSnapshot(true, true);
       return { ok: true };
     },
     PANEL_PLAN_DECISION: async (msg) => {
       const s = sessions.get(msg.tabId);
-      if (!s) {
+      if (!s || s.status !== 'pending_plan' || !msg.decisionId || s.decisionId !== msg.decisionId) {
         return { ok: false };
       }
+      const obs = await sendTabCommand<DomObservation>(msg.tabId, { type: 'CMD_GET_OBS' });
+      if (!obs || obs.pathname !== s.lockedPath) return { ok: false };
       const fb = (msg.feedback || '').trim();
       const sessionCfg = cfgOf(s);
+      const previousSteering = s.steeringQueue.trim();
       if (msg.decision === 'approve') {
         s.planApproved = true;
         const doneKw = getPrimaryKeyword(sessionCfg);
         s.steeringQueue = fb
           ? `【方案已确认，开始执行】请严格按上述已确认的方案开始落地执行，并补充遵守以下要求：${fb}。全部完成并验证无误后，再在回复末尾输出 ${doneKw}。`
           : `【方案已确认，开始执行】请严格按上述已确认的方案与待办清单开始落地执行；全部完成并验证无误后，再在回复末尾输出 ${doneKw}。`;
+        if (previousSteering) s.steeringQueue += '\n' + previousSteering;
         pushLog(s, fb ? `方案已确认（含补充要求），开始执行` : '方案已确认，开始正式执行', 'ok');
-        await resumeGoalForTab(msg.tabId, true);
+        await resumeGoalForTab(msg.tabId, 'decision');
       } else {
         s.planApproved = false;
+        if (s.goalSpec) s.goalSpec.planFirstMode = true;
         const planKw = (sessionCfg.planPauseKeyword || '[PLAN_READY]').trim() || '[PLAN_READY]';
         const reviseText = fb || '请补充更具体的修改细节、涉及文件与风险点。';
         s.steeringQueue = `【方案修改意见（本轮仍仅调整方案，暂勿修改代码）】${reviseText}。请更新实施方案与 \`- [ ]\` 待办清单，并在末尾再次输出 ${planKw} 等待确认。`;
-        pushLog(s, '已发送方案修改意见，等待模型重新出方案', 'warn');
-        await resumeGoalForTab(msg.tabId, true);
+        if (previousSteering) s.steeringQueue += '\n' + previousSteering;
+        pushLog(s, '已排入修改意见，仍需确认方案', 'warn');
+        await resumeGoalForTab(msg.tabId, 'decision');
       }
       return { ok: true };
     },
     PANEL_REVIEW_DECISION: async (msg) => {
       const s = sessions.get(msg.tabId);
-      if (!s) {
+      if (
+        !s ||
+        s.status !== 'pending_review' ||
+        !msg.decisionId ||
+        s.decisionId !== msg.decisionId
+      ) {
         return { ok: false };
       }
+      const obs = await sendTabCommand<DomObservation>(msg.tabId, { type: 'CMD_GET_OBS' });
+      if (!obs || obs.pathname !== s.lockedPath) return { ok: false };
       if (msg.decision === 'accept') {
         stopSession(s, 'completed', '人工验收通过，任务正式收工！');
       } else {
         const fb = (msg.feedback || '').trim() || '请重新检查未完成项并继续修复完善。';
         s.verificationTriggered = false;
-        s.steeringQueue = `【人工验收打回】${fb}`;
+        s.verificationRequested = false;
+        s.steeringQueue = [`【人工验收打回】${fb}`, s.steeringQueue].filter(Boolean).join('\n');
         // Grant extra rounds to THIS Goal only if it already hit its limit
         // (never mutate the global config, which would leak into other tabs/future Goals).
         const effectiveMax = cfgOf(s).maxRounds;
@@ -1505,7 +1695,7 @@ export default defineBackground(() => {
           s.extraRounds = (Number(s.extraRounds) || 0) + (s.currentRound - effectiveMax) + 3;
           pushLog(s, `本 Goal 轮次上限已顺延至 ${cfgOf(s).maxRounds} 轮`, 'info');
         }
-        await resumeGoalForTab(msg.tabId, true);
+        await resumeGoalForTab(msg.tabId, 'decision');
       }
       return { ok: true };
     },
@@ -1544,6 +1734,7 @@ export default defineBackground(() => {
       if (s) {
         const before = s.sessionAllowList.length;
         s.sessionAllowList = s.sessionAllowList.filter((r) => r !== msg.rule);
+        if (s.sessionAllowList.length === 0) s.sessionAllowPath = undefined;
         if (s.sessionAllowList.length !== before) {
           pushLog(s, '已撤销一条本会话白名单规则', 'info');
           broadcastSnapshot(true, true);
@@ -1602,6 +1793,8 @@ export default defineBackground(() => {
       return { ok: true };
     },
     PANEL_QUEUE_REMOVE: async (msg) => {
+      if (queueClaims.has(msg.id)) return { ok: false };
+      cancelAdvance();
       goalQueue = removeGoal(goalQueue, msg.id);
       await saveGoalQueue(goalQueue, queueAutoRun);
       broadcastSnapshot(false);
@@ -1615,18 +1808,14 @@ export default defineBackground(() => {
     },
     PANEL_QUEUE_SET_AUTORUN: async (msg) => {
       queueAutoRun = Boolean(msg.enabled);
+      if (!queueAutoRun) cancelAdvance();
       await saveGoalQueue(goalQueue, queueAutoRun);
       broadcastSnapshot(false);
       return { ok: true };
     },
     PANEL_QUEUE_START_NEXT: async (msg) => {
-      const { next, rest } = popNextGoal(goalQueue);
-      if (!next) return { ok: false };
-      goalQueue = rest;
-      await saveGoalQueue(goalQueue, queueAutoRun);
-      broadcastSnapshot(false);
-      await startGoalForTab(msg.tabId, next.text);
-      return { ok: true };
+      if (!msg.itemId || goalQueue[0]?.id !== msg.itemId) return { ok: false };
+      return { ok: await startQueuedGoal(msg.tabId, msg.pathname, msg.retryUnconfirmed) };
     },
   };
 
@@ -1637,6 +1826,7 @@ export default defineBackground(() => {
 
         // --- From Content Script ---
         if (msg.type === 'CONTENT_HEARTBEAT' && sender.tab?.id) {
+          if (sender.tab.active && !sessions.has(sender.tab.id)) trackActive();
           const hydrated = rehydrateHeartbeat(sender.tab.id, msg.obs);
           if (hydrated) void enqueueObservation(sender.tab.id, hydrated);
           return;
@@ -1656,12 +1846,15 @@ export default defineBackground(() => {
         }
         if (msg.type === 'CONTENT_START_GOAL_COMMAND' && sender.tab?.id) {
           const tabId = sender.tab.id;
-          const s = getOrCreateSession(tabId);
-          if (msg.modeOverrides && Object.keys(msg.modeOverrides).length > 0) {
-            s.tabOverrides = { ...(s.tabOverrides || {}), ...msg.modeOverrides };
-            syncTabStateToContent(s);
-          }
-          await startGoalForTab(tabId, msg.goalText);
+          const priorRun = sessions.get(tabId)?.runId;
+          const ok = await startGoalForTab(
+            tabId,
+            msg.pathname,
+            msg.goalText,
+            undefined,
+            msg.modeOverrides
+          );
+          sendResponse({ ok, accepted: priorRun !== sessions.get(tabId)?.runId });
           return;
         }
 
@@ -1682,12 +1875,16 @@ export default defineBackground(() => {
         typeof msg === 'object' &&
         (msg.type === 'PANEL_START_GOAL' ||
           msg.type === 'PANEL_RESUME_GOAL' ||
+          msg.type === 'PANEL_SET_STEERING' ||
+          msg.type === 'PANEL_REVOKE_SESSION_ALLOW' ||
           msg.type === 'PANEL_APPROVAL_DECISION' ||
           msg.type === 'PANEL_PLAN_DECISION' ||
           msg.type === 'PANEL_REVIEW_DECISION' ||
           msg.type === 'PANEL_QUEUE_START_NEXT')
           ? msg.tabId
-          : null;
+          : msg?.type === 'CONTENT_START_GOAL_COMMAND'
+            ? (sender.tab?.id ?? null)
+            : null;
       initOnce()
         .then(() => (queuedTabId !== null ? runTabTask(queuedTabId, handle) : handle()))
         .catch(() => {
@@ -1701,7 +1898,7 @@ export default defineBackground(() => {
         msg &&
         typeof msg === 'object' &&
         typeof msg.type === 'string' &&
-        msg.type.startsWith('PANEL_')
+        (msg.type.startsWith('PANEL_') || msg.type === 'CONTENT_START_GOAL_COMMAND')
       ) {
         return true;
       }
@@ -1710,18 +1907,24 @@ export default defineBackground(() => {
   );
 
   // Track active tab & cleanup closed tabs
-  chrome.tabs.onActivated.addListener(async ({ tabId }) => {
-    try {
-      const tab = await chrome.tabs.get(tabId);
-      if (tab.url?.startsWith('https://gemini.google.com/')) {
-        activeTabId = tabId;
-        getOrCreateSession(tabId, tab.url, tab.title || 'Gemini');
-        broadcastSnapshot();
-      }
-    } catch {}
+  function trackActive() {
+    void initOnce()
+      .then(refreshActiveTab)
+      .catch(() => {});
+  }
+  chrome.tabs.onActivated.addListener(trackActive);
+  chrome.tabs.onUpdated.addListener((_id, change, tab) => {
+    if (tab.active && (change.url || change.status === 'complete')) trackActive();
   });
+  chrome.windows.onFocusChanged.addListener(trackActive);
 
   chrome.tabs.onRemoved.addListener((tabId) => {
+    if (!sessions.has(tabId) && !executing.has(tabId) && !starts.has(tabId)) return;
+    invalidate(tabId);
+    void tabQueue.run(tabId, async () => {
+      epochs.delete(tabId);
+    });
+    for (const [id, owner] of queueClaims) if (owner === tabId) queueClaims.delete(id);
     lastObsSignature.delete(tabId);
     sendingLocks.delete(tabId);
     clearCooldownTimer(tabId);
@@ -1731,8 +1934,8 @@ export default defineBackground(() => {
     if (sessions.delete(tabId)) {
       chrome.alarms.clear(`${ALARM_QUOTA_WAKE_PREFIX}${tabId}`).catch(() => {});
       if (activeTabId === tabId) {
-        const next = sessions.keys().next();
-        activeTabId = next.done ? null : next.value;
+        activeTabId = null;
+        trackActive();
       }
       broadcastSnapshot(true, true);
     }
@@ -1802,14 +2005,24 @@ export default defineBackground(() => {
       const s = sessions.get(tabId);
       if (!s || s.status !== 'waiting_quota') return;
 
-      await refreshUsageQuota();
+      if (!config.autoResumeOnQuotaReset) {
+        stopSession(s, 'paused', '已关闭额度自动恢复');
+        return;
+      }
+      const ticket = epoch(tabId);
+      const data = await usageService.refreshUsageQuota(s);
+      if (ticket !== epoch(tabId)) return;
       await runTabTask(tabId, async () => {
         if (sessions.get(tabId) !== s || s.status !== 'waiting_quota') return;
-        const q = checkQuotaGuard(usage.data, config);
+        if (!hasQuotaEvidence(data, s.pathname, config)) {
+          waitForQuota(s, Date.now() + 120000, '额度或原对话未确认，稍后重试');
+          return;
+        }
+        const q = checkQuotaGuard(data, config);
         if (!q.exceeded) {
-          pushLog(s, '额度窗口已刷新，自动唤醒并恢复 Goal！', 'ok');
-          notifyUser('Bri-Web-Agent 已自动唤醒', '额度已重置，正在继续执行剩余任务。');
-          await resumeGoalForTab(tabId);
+          if (await resumeGoalForTab(tabId, 'quota')) {
+            notifyUser('Bri-Web-Agent 已自动唤醒', '额度已重置，正在继续执行剩余任务。');
+          }
         } else {
           // Another pool may still be exhausted (e.g. 5h refreshed but weekly not): sleep until its
           // refresh time; otherwise retry in 2 minutes in case the server clock lags slightly.
@@ -1837,7 +2050,9 @@ export default defineBackground(() => {
   // Quick-approval actions & click-to-focus on desktop notifications
   chrome.notifications.onButtonClicked?.addListener((notificationId, buttonIndex) => {
     if (!notificationId.startsWith(NOTIFY_APPROVAL_PREFIX)) return;
-    const tabId = Number(notificationId.slice(NOTIFY_APPROVAL_PREFIX.length));
+    const [rawId, promptId] = notificationId.slice(NOTIFY_APPROVAL_PREFIX.length).split(':');
+    if (!promptId) return;
+    const tabId = Number(rawId);
     if (!Number.isFinite(tabId)) return;
     const decision = buttonIndex === 0 ? 'allow_once' : 'deny';
     void initOnce()
@@ -1845,6 +2060,7 @@ export default defineBackground(() => {
         runTabTask(tabId, () =>
           panelHandlers.PANEL_APPROVAL_DECISION({
             type: 'PANEL_APPROVAL_DECISION',
+            promptId,
             tabId,
             decision,
           })
@@ -1858,10 +2074,15 @@ export default defineBackground(() => {
 
   chrome.notifications.onClicked?.addListener((notificationId) => {
     if (!notificationId.startsWith(NOTIFY_APPROVAL_PREFIX)) return;
-    const tabId = Number(notificationId.slice(NOTIFY_APPROVAL_PREFIX.length));
+    const [rawId, promptId] = notificationId.slice(NOTIFY_APPROVAL_PREFIX.length).split(':');
+    if (!promptId) return;
+    const tabId = Number(rawId);
     if (!Number.isFinite(tabId)) return;
     void initOnce()
-      .then(() => panelHandlers.PANEL_FOCUS_TAB({ type: 'PANEL_FOCUS_TAB', tabId }))
+      .then(async () => {
+        if (sessions.get(tabId)?.pendingApproval?.id === promptId)
+          await panelHandlers.PANEL_FOCUS_TAB({ type: 'PANEL_FOCUS_TAB', tabId });
+      })
       .catch(() => {});
     try {
       chrome.notifications.clear(notificationId);
@@ -1876,19 +2097,9 @@ export default defineBackground(() => {
           await panelHandlers.PANEL_STOP_ALL({ type: 'PANEL_STOP_ALL' });
           return;
         }
-        let targetTabId = activeTabId;
-        if (targetTabId === null) {
-          try {
-            const [tab] = await chrome.tabs.query({
-              active: true,
-              currentWindow: true,
-              url: 'https://gemini.google.com/*',
-            });
-            if (typeof tab?.id === 'number') targetTabId = tab.id;
-          } catch {}
-        }
-        if (targetTabId === null) return;
-        const tabId = targetTabId;
+        await refreshActiveTab();
+        const tabId = activeTabId;
+        if (tabId === null) return;
         if (command === 'pause-goal') {
           await panelHandlers.PANEL_PAUSE_GOAL({ type: 'PANEL_PAUSE_GOAL', tabId });
         } else if (command === 'resume-goal') {

@@ -126,6 +126,21 @@ export function usePanelController(options?: UsePanelControllerOptions) {
     sessions: {},
   });
 
+  const ownTabId = ref<number | null>(null);
+  const inOverlay = options?.portName === 'gwa-overlay';
+  const windowTabId = ref<number | null>(null);
+  let lookup = 0;
+  async function readActiveTab() {
+    const seq = ++lookup;
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+    if (seq !== lookup || unmounted) return;
+    windowTabId.value = tab?.url?.startsWith('https://gemini.google.com/')
+      ? (tab.id ?? null)
+      : null;
+  }
+  function onTabUpdated(_id: number, change: chrome.tabs.TabChangeInfo, tab: chrome.tabs.Tab) {
+    if (tab.active && (change.url || change.status === 'complete')) void readActiveTab();
+  }
   const manualTabId = ref<number | null>(null);
   const discoveringMcps = ref(false);
   const discoverMcpError = ref<string | null>(null);
@@ -135,6 +150,8 @@ export function usePanelController(options?: UsePanelControllerOptions) {
   let pendingConfigPatch: Partial<AgentConfig> = {};
   let configDebounceTimer: number | null = null;
   let localConfigLockUntil = 0;
+  let recentEdits: Partial<AgentConfig> = {};
+  let configWrite: Promise<boolean> = Promise.resolve(true);
   let imeComposing = false;
   let hydratedOnce = false;
   let unmounted = false;
@@ -165,7 +182,7 @@ export function usePanelController(options?: UsePanelControllerOptions) {
     const protectLocalConfig =
       imeComposing || Date.now() < localConfigLockUntil || hasPendingConfig();
     if (protectLocalConfig && hydratedOnce) {
-      return { ...remote, ...snapshot.value.config, ...pendingConfigPatch };
+      return { ...remote, ...recentEdits, ...pendingConfigPatch };
     }
     return { ...remote, ...pendingConfigPatch };
   }
@@ -197,30 +214,79 @@ export function usePanelController(options?: UsePanelControllerOptions) {
   }
 
   function sendBg<T = any>(msg: PanelToBgMessage): Promise<T | undefined> {
+    if (['PANEL_STOP_ALL', 'PANEL_STOP_GOAL', 'PANEL_PAUSE_GOAL'].includes(msg.type))
+      actionTicket++;
     return chrome.runtime.sendMessage(msg).catch(() => undefined);
   }
 
-  async function flushPendingConfig(): Promise<void> {
+  function persistConfig(patch: Partial<AgentConfig>) {
+    configWrite = configWrite.then(async () => {
+      const result = await sendBg({ type: 'PANEL_UPDATE_CONFIG', patch });
+      if (!result?.ok) {
+        pendingConfigPatch = { ...patch, ...pendingConfigPatch };
+        actionError.value = '配置未保存，请重试';
+        return false;
+      }
+      return true;
+    });
+    return configWrite;
+  }
+
+  async function flushPendingConfig(): Promise<boolean> {
     if (configDebounceTimer !== null) {
       window.clearTimeout(configDebounceTimer);
       configDebounceTimer = null;
     }
-    if (!hasPendingConfig()) return;
+    if (!hasPendingConfig()) return configWrite;
     const patch = { ...pendingConfigPatch };
     pendingConfigPatch = {};
     localConfigLockUntil = Math.max(localConfigLockUntil, Date.now() + IMMEDIATE_EDIT_LOCK_MS);
-    await sendBg({ type: 'PANEL_UPDATE_CONFIG', patch });
+    return persistConfig(patch);
   }
 
-  async function onStartGoal(tabId: number): Promise<void> {
-    await flushPendingConfig();
-    await sendBg({ type: 'PANEL_START_GOAL', tabId });
+  const actionError = ref('');
+  let actionTicket = 0;
+  async function onStartGoal(tabId: number, kind: 'start' | 'queue' | 'resume' = 'start') {
+    const s = currentSession.value;
+    if (!s || s.tabId !== tabId) return;
+    const head = snapshot.value.goalQueue[0];
+    const retryUnconfirmed =
+      kind === 'queue' ? Boolean(head?.needsReview) : Boolean(s.pendingSend?.dispatched);
+    if (
+      (kind === 'resume' || kind === 'queue') &&
+      retryUnconfirmed &&
+      !window.confirm('发送结果未知。仅在确认原对话未收到时重试，确定重发？')
+    )
+      return;
+    const max = effectiveConfig.value.maxRounds;
+    const extend = kind === 'resume' && max > 0 && s.currentRound >= max;
+    if (extend && !window.confirm('轮次已用完，仅为本次任务追加 3 轮？')) return;
+    const seq = ++actionTicket;
+    if (!(await flushPendingConfig())) return;
+    if (!inOverlay && manualTabId.value === null) await readActiveTab();
+    if (seq !== actionTicket || tabId !== selectedTabId.value) return;
+    actionError.value = '';
+    const result = await sendBg(
+      kind === 'resume'
+        ? { type: 'PANEL_RESUME_GOAL', tabId, retryUnconfirmed, extend }
+        : {
+            type: kind === 'queue' ? 'PANEL_QUEUE_START_NEXT' : 'PANEL_START_GOAL',
+            itemId: head?.id || '',
+            retryUnconfirmed,
+            tabId,
+            pathname: s.pathname,
+          }
+    );
+    if (seq === actionTicket && !result?.ok && currentSession.value?.status !== 'paused')
+      actionError.value = '未启动，请核对当前对话与任务日志';
   }
 
   function onUpdateConfig(patch: Partial<AgentConfig>, immediate?: boolean) {
     const entries = Object.entries(patch);
     if (entries.length === 0) return;
 
+    if (Date.now() >= localConfigLockUntil) recentEdits = {};
+    recentEdits = { ...recentEdits, ...patch };
     snapshot.value.config = { ...snapshot.value.config, ...patch };
     const isTextEdit = !immediate && entries.some(([, v]) => typeof v === 'string');
 
@@ -244,7 +310,7 @@ export function usePanelController(options?: UsePanelControllerOptions) {
     const mergedPatch = { ...pendingConfigPatch, ...patch };
     pendingConfigPatch = {};
     localConfigLockUntil = Math.max(localConfigLockUntil, Date.now() + IMMEDIATE_EDIT_LOCK_MS);
-    void sendBg({ type: 'PANEL_UPDATE_CONFIG', patch: mergedPatch });
+    void persistConfig(mergedPatch);
   }
 
   function connectPort() {
@@ -257,7 +323,9 @@ export function usePanelController(options?: UsePanelControllerOptions) {
       port = chrome.runtime.connect({ name: options?.portName || 'gwa-sidepanel' });
       port.onMessage.addListener((msg) => {
         if (msg && msg.type === 'SNAPSHOT' && msg.snapshot) {
+          ownTabId.value = msg.ownTabId ?? null;
           applyRemoteSnapshot(msg.snapshot);
+          sendSubscription();
         } else if (msg && msg.type === 'PATCH') {
           applyRemotePatch(msg as SnapshotPatch);
         }
@@ -280,14 +348,20 @@ export function usePanelController(options?: UsePanelControllerOptions) {
     unmounted = false;
     document.addEventListener('compositionstart', onCompositionStart, true);
     document.addEventListener('compositionend', onCompositionEnd, true);
+    if (!inOverlay) {
+      chrome.tabs.onActivated.addListener(readActiveTab);
+      chrome.tabs.onUpdated.addListener(onTabUpdated);
+      void readActiveTab();
+    }
     connectPort();
-    sendBg<FullSnapshot>({ type: 'PANEL_GET_SNAPSHOT' }).then((res) => {
-      if (res && res.config) applyRemoteSnapshot(res);
-    });
   });
 
   onUnmounted(() => {
     unmounted = true;
+    if (!inOverlay) {
+      chrome.tabs.onActivated.removeListener(readActiveTab);
+      chrome.tabs.onUpdated.removeListener(onTabUpdated);
+    }
     document.removeEventListener('compositionstart', onCompositionStart, true);
     document.removeEventListener('compositionend', onCompositionEnd, true);
     flushPendingConfig();
@@ -304,11 +378,8 @@ export function usePanelController(options?: UsePanelControllerOptions) {
     if (manualTabId.value !== null && sessions[manualTabId.value]) {
       return manualTabId.value;
     }
-    if (snapshot.value.activeTabId !== null && sessions[snapshot.value.activeTabId]) {
-      return snapshot.value.activeTabId;
-    }
-    const ids = Object.keys(sessions).map(Number);
-    return ids.length > 0 ? ids[0] : null;
+    const id = inOverlay ? ownTabId.value : windowTabId.value;
+    return id !== null && sessions[id] ? id : null;
   });
 
   const currentSession = computed<TabSessionState | null>(() => {
@@ -324,7 +395,21 @@ export function usePanelController(options?: UsePanelControllerOptions) {
       port.postMessage({ type: 'SUBSCRIBE', tabIds: [id] });
     } catch {}
   }
-  watch(selectedTabId, () => sendSubscription());
+  watch(selectedTabId, () => {
+    if (manualTabId.value !== null && !snapshot.value.sessions[manualTabId.value])
+      manualTabId.value = null;
+    ++actionTicket;
+    actionError.value = '';
+    healthReport.value = null;
+    healthError.value = null;
+    sendSubscription();
+  });
+  function selectTab(id: number) {
+    manualTabId.value =
+      manualTabId.value === id || id === (inOverlay ? ownTabId.value : windowTabId.value)
+        ? null
+        : id;
+  }
 
   const isActiveSession = computed<boolean>(() => {
     const st = currentSession.value?.status;
@@ -412,7 +497,11 @@ export function usePanelController(options?: UsePanelControllerOptions) {
 
   const statusSummary = computed<string>(() => {
     const s = currentSession.value;
+    if (actionError.value && s?.status !== 'paused') return actionError.value;
     if (!s) return options?.emptySessionHint || '请先打开任意 https://gemini.google.com/ 页面';
+    if (s.startPending) return '准备启动任务，可随时取消';
+    if (s.status === 'paused' && s.pendingSend?.dispatched) return '结果未知，请先核对原对话再重试';
+    if (s.pendingSend && s.status === 'cooldown') return '等待发送：' + s.pendingSend.label;
     if (s.status === 'waiting_gen') {
       if (effectiveConfig.value.waitForSubagents !== false && s.runningSubagentsCount > 0) {
         return `检测到 ${s.runningSubagentsCount} 个子 Agent 仍在后台运行，等待全部完成后再继续…`;
@@ -476,6 +565,7 @@ export function usePanelController(options?: UsePanelControllerOptions) {
         type: 'PANEL_HEALTH_CHECK',
         tabId,
       });
+      if (tabId !== selectedTabId.value) return;
       if (res?.ok && res.report) healthReport.value = res.report;
       else healthError.value = '自检失败：后台无响应';
     } finally {
@@ -501,6 +591,7 @@ export function usePanelController(options?: UsePanelControllerOptions) {
   return {
     snapshot,
     manualTabId,
+    selectTab,
     discoveringMcps,
     discoverMcpError,
     healthReport,

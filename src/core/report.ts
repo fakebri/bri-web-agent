@@ -33,15 +33,23 @@ export function buildGoalReportMarkdown(
   globalConfig: AgentConfig,
   now = new Date()
 ): string {
-  const cfg = resolveSessionConfig(globalConfig, session);
+  if (session.reportContext && !session.goalSpec)
+    session = { ...session, ...session.reportContext };
+  const cfg = resolveSessionConfig(globalConfig, {
+    ...session,
+    goalSpec: session.goalSpec ?? session.reportSpec,
+  });
   const maxText = cfg.maxRounds > 0 ? String(cfg.maxRounds) : '∞';
   const lines: string[] = [];
 
   lines.push(`# Gemini Goal 执行报告`);
   lines.push('');
   lines.push(`- **导出时间**：${now.toISOString()}`);
-  lines.push(`- **标签页**：#${session.tabId} · ${session.title || 'Gemini'}`);
-  if (session.url) lines.push(`- **URL**：${session.url}`);
+  lines.push(
+    `- **标签页**：#${session.tabId} · ${(session.reportTitle ?? session.title) || 'Gemini'}`
+  );
+  const url = session.reportUrl ?? session.url;
+  if (url) lines.push(`- **URL**：${url}`);
   lines.push(
     `- **当前状态**：\`${session.status}\`${session.stopReason ? `（${session.stopReason}）` : ''}`
   );

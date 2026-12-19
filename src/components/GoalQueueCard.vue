@@ -74,7 +74,7 @@ function submitAdd() {
             text-overflow: ellipsis;
             white-space: nowrap;
           "
-          >{{ item.text }}</span
+          >{{ item.needsReview ? '[请核对发送结果] ' : '' }}{{ item.text }}</span
         >
         <button
           type="button"

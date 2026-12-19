@@ -258,6 +258,15 @@ export function evaluateToolApproval(
     (rawScanText && rawScanText.length >= summary.length ? rawScanText : summary) || '';
   const combinedFull = `${toolName}\n${fullBody}`.trim();
 
+  // 0. Full auto-allow mode: user explicitly took the wheel, bypassing blacklist & whitelist
+  if (config.approvalMode === 'auto_all') {
+    return {
+      action: 'allow',
+      riskLevel: 'safe',
+      matchedRule: '完全自动放行模式',
+    };
+  }
+
   // 1. Always check high-risk blacklist first against full untruncated payload —
   //    even in auto_safe or sessionAllowList
   const blacklist = splitBlacklistPatterns(config.approvalBlacklist);

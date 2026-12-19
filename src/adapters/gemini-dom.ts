@@ -1,5 +1,11 @@
 import { SELECTORS } from './selectors';
-import type { AgentConfig, DomObservation, TabModeOverrides, TpsMetrics } from '../core/types';
+import type {
+  AgentConfig,
+  ApprovalClickAction,
+  DomObservation,
+  TabModeOverrides,
+  TpsMetrics,
+} from '../core/types';
 import {
   buildManualModeDirective,
   detectSubagentWaitFromTurnTexts,
@@ -296,17 +302,62 @@ export function detectErrorBanner(): { text: string | null; hasRetryButton: bool
 
 // ==================== MCP / Tool Approval Card Detection ====================
 
-const ALLOW_BTN_RE =
-  /^(允许|确认|批准|同意|继续执行|始终允许|Allow|Approve|Confirm|Accept|Run|Allow once)$/i;
-const DENY_BTN_RE = /^(拒绝|取消|不允许|Deny|Decline|Reject|Cancel|Block)$/i;
+const ONCE_BTN_RE =
+  /^(?:仅允许一次|允许一次|仅此一次|本次允许|Allow once(?: only)?|Allow this time)$/i;
+const SESSION_ALLOW_BTN_RE =
+  /^(?:(?:在)?(?:本|此|当前)(?:会话|对话)(?:中|内)?(?:始终)?允许|(?:会话|对话)内(?:始终)?允许|始终允许\s*[（(](?:本|此|当前)?(?:会话|对话)[）)]|Always allow (?:in|for) this (?:session|conversation|chat)|Allow (?:in|for) this (?:session|conversation|chat)|Always allow\s*\(this (?:session|conversation|chat)\))$/i;
+const ALWAYS_BTN_RE =
+  /^(?:始终允许|总是允许|永久允许|一直允许|Always allow|Always approve|Allow always)$/i;
+const GENERIC_ALLOW_BTN_RE = /^(?:允许|确认|批准|同意|继续执行|Allow|Approve|Confirm|Accept|Run)$/i;
+const DENY_BTN_RE = /^(?:拒绝|取消|不允许|Deny|Decline|Reject|Cancel|Block)$/i;
+
+export interface ApprovalAllowButtons {
+  once: HTMLButtonElement | null;
+  session: HTMLButtonElement | null;
+  always: HTMLButtonElement | null;
+  generic: HTMLButtonElement | null;
+}
 
 export interface ActiveApprovalCard {
   id: string;
   toolName: string;
   summary: string;
   rawText: string;
-  allowBtn: HTMLButtonElement;
+  /** Safe default button (once or generic allow); never points to session/always buttons. */
+  allowBtn: HTMLButtonElement | null;
+  allowButtons: ApprovalAllowButtons;
   denyBtn: HTMLButtonElement | null;
+}
+
+export function resolveApprovalAllowButton(
+  card: ActiveApprovalCard,
+  action: ApprovalClickAction = 'allow_once'
+): HTMLButtonElement | null {
+  const { once, session, always, generic } = card.allowButtons;
+  if (action === 'always_allow') return always ?? session ?? once ?? generic;
+  if (action === 'allow_session') return session ?? once ?? generic;
+  return once ?? generic;
+}
+
+function normalizeButtonLabel(raw: string | null | undefined): string {
+  return (raw || '').replace(/\s+/g, ' ').trim();
+}
+
+function matchesButtonLabel(b: HTMLButtonElement, re: RegExp): boolean {
+  const candidates = [
+    normalizeButtonLabel(b.innerText),
+    normalizeButtonLabel(b.textContent),
+    normalizeButtonLabel(b.getAttribute('aria-label')),
+  ];
+  return candidates.some((label) => Boolean(label) && re.test(label));
+}
+
+export function getApprovalButtonLabel(b: HTMLButtonElement): string {
+  return (
+    normalizeButtonLabel(b.textContent) ||
+    normalizeButtonLabel(b.innerText) ||
+    normalizeButtonLabel(b.getAttribute('aria-label'))
+  );
 }
 
 const GENERIC_APPROVAL_HEADING_RE =
@@ -330,6 +381,19 @@ function extractApprovalToolName(container: Element, fullText: string): string {
   return fullText.slice(0, 60).replace(/\s+/g, ' ').trim();
 }
 
+// A new DOM card, button, or payload is a new decision, even with identical visible prefixes.
+const approvalIds = new WeakMap<
+  Element,
+  {
+    body: string;
+    once: Element | null;
+    session: Element | null;
+    always: Element | null;
+    generic: Element | null;
+    deny: Element | null;
+    id: string;
+  }
+>();
 export function findActiveApprovalCard(): ActiveApprovalCard | null {
   const checked = new Set<Element>();
 
@@ -344,24 +408,29 @@ export function findActiveApprovalCard(): ActiveApprovalCard | null {
       );
       if (buttons.length < 1) continue;
 
-      let allowBtn: HTMLButtonElement | null = null;
+      let onceBtn: HTMLButtonElement | null = null;
+      let sessionBtn: HTMLButtonElement | null = null;
+      let alwaysBtn: HTMLButtonElement | null = null;
+      let genericAllowBtn: HTMLButtonElement | null = null;
       let denyBtn: HTMLButtonElement | null = null;
 
       for (const b of buttons) {
-        const label = (
-          (b.innerText || b.textContent || '').trim() ||
-          b.getAttribute('aria-label') ||
-          ''
-        ).trim();
-        if (!allowBtn && ALLOW_BTN_RE.test(label)) {
-          allowBtn = b;
-        } else if (!denyBtn && DENY_BTN_RE.test(label)) {
+        if (!onceBtn && matchesButtonLabel(b, ONCE_BTN_RE)) {
+          onceBtn = b;
+        } else if (!sessionBtn && matchesButtonLabel(b, SESSION_ALLOW_BTN_RE)) {
+          sessionBtn = b;
+        } else if (!alwaysBtn && matchesButtonLabel(b, ALWAYS_BTN_RE)) {
+          alwaysBtn = b;
+        } else if (!genericAllowBtn && matchesButtonLabel(b, GENERIC_ALLOW_BTN_RE)) {
+          genericAllowBtn = b;
+        } else if (!denyBtn && matchesButtonLabel(b, DENY_BTN_RE)) {
           denyBtn = b;
         }
       }
 
+      const hasAnyAllow = Boolean(onceBtn || sessionBtn || alwaysBtn || genericAllowBtn);
       // Require at least an Allow + Deny pair (or explicit Allow inside dialog/confirmation container)
-      if (!allowBtn) continue;
+      if (!hasAnyAllow) continue;
       if (
         !denyBtn &&
         !container.matches(
@@ -382,27 +451,67 @@ export function findActiveApprovalCard(): ActiveApprovalCard | null {
       }
 
       const toolName = extractApprovalToolName(container, fullText);
-      const rawText = fullText.slice(0, 4000);
+      const rawText = fullText;
       const summary = fullText.slice(0, 600);
-      const id = `${toolName.slice(0, 48)}::${rawText.slice(0, 160)}`;
+      const previous = approvalIds.get(container);
+      const body = JSON.stringify([location.pathname, toolName, rawText]);
+      const id =
+        previous?.body === body &&
+        previous.once === onceBtn &&
+        previous.session === sessionBtn &&
+        previous.always === alwaysBtn &&
+        previous.generic === genericAllowBtn &&
+        previous.deny === denyBtn
+          ? previous.id
+          : crypto.randomUUID();
+      approvalIds.set(container, {
+        body,
+        once: onceBtn,
+        session: sessionBtn,
+        always: alwaysBtn,
+        generic: genericAllowBtn,
+        deny: denyBtn,
+        id,
+      });
 
-      return { id, toolName, summary, rawText, allowBtn, denyBtn };
+      const allowButtons: ApprovalAllowButtons = {
+        once: onceBtn,
+        session: sessionBtn,
+        always: alwaysBtn,
+        generic: genericAllowBtn,
+      };
+      return {
+        id,
+        toolName,
+        summary,
+        rawText,
+        allowBtn: onceBtn ?? genericAllowBtn,
+        allowButtons,
+        denyBtn,
+      };
     }
   }
 
   return null;
 }
 
-export function clickApprovalDecision(decision: 'allow' | 'deny'): boolean {
+export async function clickApprovalDecision(
+  decision: 'allow' | 'deny',
+  expectedId: string,
+  pathname: string,
+  allowAction: ApprovalClickAction = 'allow_once'
+): Promise<boolean> {
   const card = findActiveApprovalCard();
-  if (!card) return false;
-  if (decision === 'allow') {
-    card.allowBtn.click();
-    return true;
-  }
-  if (card.denyBtn) {
-    card.denyBtn.click();
-    return true;
+  if (!card || card.id !== expectedId || location.pathname !== pathname) return false;
+  const button =
+    decision === 'allow' ? resolveApprovalAllowButton(card, allowAction) : card.denyBtn;
+  if (!button) return false;
+  button.click();
+  invalidateDomObservation();
+  for (let n = 0; n < 15; n++) {
+    await sleep(80);
+    if (location.pathname !== pathname) return false;
+    if (!button.isConnected || !isVisible(button)) return true;
   }
   return false;
 }
@@ -548,10 +657,14 @@ function getFirstTurnProjectDocsHint(cfg: AgentConfig | null, currentText: strin
   return buildProjectDocsInstruction(cfg.projectDocFiles, cfg.projectPath);
 }
 
-async function triggerNativeSend(editor: HTMLElement): Promise<void> {
+async function triggerNativeSend(
+  editor: HTMLElement,
+  valid: () => boolean = () => true
+): Promise<boolean> {
   let sendBtn: HTMLButtonElement | null = null;
   for (let i = 0; i < 12; i++) {
     await sleep(80);
+    if (!valid() || !editor.isConnected) return false;
     const btn = getSendButton();
     if (btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true') {
       sendBtn = btn;
@@ -561,7 +674,7 @@ async function triggerNativeSend(editor: HTMLElement): Promise<void> {
 
   if (sendBtn) {
     sendBtn.click();
-    return;
+    return true;
   }
 
   editor.dispatchEvent(
@@ -574,18 +687,34 @@ async function triggerNativeSend(editor: HTMLElement): Promise<void> {
       cancelable: true,
     })
   );
+  return true;
+}
+
+// Correlate the submitted query across SPA route assignment without sending its text to the worker.
+let lastQuery: { text: string; id: string } | undefined;
+function latestQueryId(): string | undefined {
+  const queries = document.querySelectorAll(SELECTORS.sentQueries);
+  const text = queries.item(queries.length - 1)?.textContent?.trim();
+  if (!text) {
+    lastQuery = undefined;
+    return undefined;
+  }
+  if (lastQuery?.text !== text) lastQuery = { text, id: crypto.randomUUID() };
+  return lastQuery.id;
 }
 
 export async function fillAndSendPrompt(
   text: string,
   mcpMention: string,
-  autoPickMention: boolean
-): Promise<{ ok: boolean; error?: string; pickedMcps?: string[] }> {
+  autoPickMention: boolean,
+  valid: () => boolean = () => true
+): Promise<{ ok: boolean; error?: string; pickedMcps?: string[]; queryId?: string }> {
   const editor = getEditorElement();
   if (!editor) {
     return { ok: false, error: '找不到聊天输入框' };
   }
 
+  if (!valid()) return { ok: false, error: 'CANCELLED' };
   const existing = getEditorText(editor);
   if (existing.length > 0) {
     return { ok: false, error: 'INPUT_NOT_EMPTY' };
@@ -617,6 +746,7 @@ export async function fillAndSendPrompt(
     }
   }
 
+  if (!bodyText.replace(/\u200B/g, '').trim()) return { ok: false, error: 'CANCELLED' };
   const pickedMcps: string[] = [];
   isReplayingSend = true;
   try {
@@ -633,6 +763,7 @@ export async function fillAndSendPrompt(
       editor.dispatchEvent(new Event('change', { bubbles: true }));
     } else if (mcpList.length > 0 && autoPickMention) {
       for (let i = 0; i < mcpList.length; i++) {
+        if (!valid()) return { ok: false, error: 'CANCELLED' };
         const mcpName = mcpList[i];
         const curTxt = getEditorText(editor);
         const leadingSpace = i > 0 && curTxt && !/\s$/.test(curTxt) ? ' ' : '';
@@ -644,6 +775,7 @@ export async function fillAndSendPrompt(
         let picked = false;
         const deadline = Date.now() + 750;
         while (Date.now() < deadline) {
+          if (!valid()) return { ok: false, error: 'CANCELLED' };
           const option = findMatchingMentionOption(mcpName);
           if (option) {
             option.click();
@@ -661,6 +793,7 @@ export async function fillAndSendPrompt(
         }
       }
 
+      if (!valid()) return { ok: false, error: 'CANCELLED' };
       const curTxt = getEditorText(editor);
       const prefix = curTxt && !/\s$/.test(curTxt) ? ' ' : '';
       insertTextIntoContentEditable(editor, `${prefix}${bodyText}`, false);
@@ -669,9 +802,40 @@ export async function fillAndSendPrompt(
       insertTextIntoContentEditable(editor, `${prefix}${bodyText}`, true);
     }
 
-    await triggerNativeSend(editor);
-    await sleep(120);
-    return { ok: true, pickedMcps };
+    const sendPath = location.pathname;
+    const before = new Set(document.querySelectorAll(SELECTORS.sentQueries));
+    const draft = getEditorText(editor);
+    if (
+      !draft ||
+      !(await triggerNativeSend(
+        editor,
+        () => valid() && !isGenerating() && getEditorText(editor) === draft
+      ))
+    ) {
+      return { ok: false, error: 'CANCELLED' };
+    }
+    const normalize = (v: string) => v.replace(/\s|\u200B/g, '');
+    const expected = normalize(bodyText);
+    // On first send, Gemini may start generating before attaching the new query and URL.
+    const entryPath = /^(?:\/u\/\d+)?\/(?:app|devmode|gem\/[^/]+)?\/?$/.test(sendPath);
+    for (let n = 0; n < 40; n++) {
+      await sleep(100);
+      const queries = document.querySelectorAll(SELECTORS.sentQueries);
+      const latest = queries.item(queries.length - 1);
+      const submitted =
+        latest && !before.has(latest) && normalize(latest.textContent || '').includes(expected);
+      if (
+        submitted ||
+        ((!entryPath || n >= 14) &&
+          location.pathname === sendPath &&
+          isGenerating() &&
+          !getEditorText(editor))
+      ) {
+        invalidateDomObservation();
+        return { ok: true, pickedMcps, queryId: submitted ? latestQueryId() : undefined };
+      }
+    }
+    return { ok: false, error: 'UNCONFIRMED' };
   } finally {
     isReplayingSend = false;
   }
@@ -831,7 +995,7 @@ async function augmentAndReplaySend(
 export interface SendInterceptorOptions {
   isGoalActive?: () => boolean;
   isSlashMenuOpen?: () => boolean;
-  onStartGoalCommand?: (goalText: string, modeOverrides?: TabModeOverrides) => void;
+  onStartGoalCommand?: (goalText: string, modeOverrides?: TabModeOverrides) => Promise<boolean>;
 }
 
 export function installGlobalSendInterceptor(
@@ -861,12 +1025,24 @@ export function installGlobalSendInterceptor(
       e.preventDefault();
       e.stopPropagation();
       (e as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation?.();
+      if (opts?.isGoalActive?.() || !opts?.onStartGoalCommand) return;
       const modeOverrides = slashCommandsToOverrides(parsedSlash.commands);
+      const path = location.pathname;
       replaceEditorText(editor, '');
-      opts?.onStartGoalCommand?.(
-        parsedSlash.body,
-        Object.keys(modeOverrides).length > 0 ? modeOverrides : undefined
-      );
+      void opts
+        .onStartGoalCommand(
+          parsedSlash.body,
+          Object.keys(modeOverrides).length > 0 ? modeOverrides : undefined
+        )
+        .then((accepted) => {
+          if (
+            !accepted &&
+            path === location.pathname &&
+            editor.isConnected &&
+            !getEditorText(editor)
+          )
+            replaceEditorText(editor, rawText);
+        });
       return;
     }
 
@@ -1127,6 +1303,7 @@ function resetLiveTps(): void {
     active: false,
     updatedAt: 0,
   };
+  lastNetworkTpsAt = 0;
   domTpsLastTokens = 0;
   domTpsLastAt = 0;
   domTpsWasGen = false;
@@ -1150,6 +1327,15 @@ export function updateNetworkContext(pathname: string, tokens: number, turns: nu
 
 export function updateNetworkTps(next: Partial<TpsMetrics>): void {
   if (!next || typeof next !== 'object') return;
+  // A stream may open or finish without measurements. Keep the DOM sample history.
+  if (!next.samples?.length && !next.current) {
+    liveTps = {
+      ...liveTps,
+      active: Boolean(next.active),
+      updatedAt: Number(next.updatedAt) || Date.now(),
+    };
+    return;
+  }
   lastNetworkTpsAt = Date.now();
   liveTps = {
     current: Number(next.current) || 0,
@@ -1438,7 +1624,6 @@ let domObserver: MutationObserver | null = null;
 let cachedObs: DomObservation | null = null;
 let cachedObsAt = 0;
 let cachedObsPath = '';
-let cachedTpsStamp = -1;
 
 function ensureDomObserver(): void {
   if (domObserver || typeof MutationObserver === 'undefined') return;
@@ -1502,7 +1687,7 @@ export function forceFullTextOnNextHeartbeat(): void {
  */
 export function collectHeartbeatObservation(): DomObservation {
   const obs = collectDomObservation();
-  const sig = textSignature(obs.latestResponseText, obs.latestSignalText);
+  const sig = obs.pathname + ':' + textSignature(obs.latestResponseText, obs.latestSignalText);
   const now = Date.now();
   if (sig === lastSentTextSig && now - lastFullTextSentAt < TEXT_FULL_RESEND_MS) {
     return { ...obs, latestResponseText: '', latestSignalText: '', textUnchanged: true };
@@ -1516,13 +1701,11 @@ export function collectDomObservation(): DomObservation {
   ensureDomObserver();
   const now = Date.now();
   const path = location.pathname;
-  const tpsStamp = liveTps.updatedAt;
 
   if (
     cachedObs &&
     !domDirty &&
     path === cachedObsPath &&
-    tpsStamp === cachedTpsStamp &&
     now - cachedObsAt < OBS_CACHE_MAX_AGE_MS
   ) {
     const ctx = estimateConversationContext(
@@ -1545,13 +1728,13 @@ export function collectDomObservation(): DomObservation {
   cachedObs = obs;
   cachedObsAt = now;
   cachedObsPath = path;
-  cachedTpsStamp = liveTps.updatedAt;
   return obs;
 }
 
 function collectDomObservationUncached(): DomObservation {
   if (lastObservedPathname && lastObservedPathname !== location.pathname) {
-    resetLiveTps();
+    const entry = lastObservedPathname.match(/^(\/u\/\d+)?\/(?:app|devmode)?\/?$/);
+    if (!entry || !location.pathname.startsWith((entry[1] || '') + '/app/')) resetLiveTps();
   }
   lastObservedPathname = location.pathname;
 
@@ -1565,6 +1748,7 @@ function collectDomObservationUncached(): DomObservation {
 
   return {
     pathname: location.pathname,
+    latestQueryId: latestQueryId(),
     title: document.title || 'Gemini',
     url: location.href,
     isTaskMode: isInTaskMode(),

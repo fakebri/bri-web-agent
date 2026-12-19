@@ -125,6 +125,38 @@ describe('goal-engine: settleTurn completion paths', () => {
   });
 });
 
+describe('v1.0.1: completion and hard limits', () => {
+  it('refuses another verification cycle at the round limit', () => {
+    for (const currentRound of [1, 2, 8]) {
+      const s = session({ currentRound, verificationTriggered: true });
+      const c = cfg({ maxRounds: 1, verificationGate: true, requireHumanReviewOnDone: false });
+      const o = settleTurn(s, c, '[GOAL_DONE]', '[GOAL_DONE]');
+      assert.equal(o.kind === 'stop' && o.status, 'paused');
+    }
+  });
+  it('never auto-completes solely because the budget is spent', () => {
+    const o = settleTurn(
+      session(),
+      cfg({ maxRounds: 1, requireHumanReviewOnDone: false }),
+      'unfinished',
+      'unfinished'
+    );
+    assert.equal(o.kind === 'stop' && o.status, 'paused');
+  });
+  it('requires a verification request and accepts valid success on the last round', () => {
+    const c = cfg({ maxRounds: 1, verificationGate: true, requireHumanReviewOnDone: false });
+    for (const verificationRequested of [false, true]) {
+      const o = settleTurn(
+        session({ verificationRequested }),
+        c,
+        '[VERIFIED_DONE]',
+        '[VERIFIED_DONE]'
+      );
+      assert.equal(o.kind === 'stop' && o.status, verificationRequested ? 'completed' : 'paused');
+    }
+  });
+});
+
 describe('goal-engine: plan gate', () => {
   it('pauses for plan approval and does not complete on [GOAL_DONE] mentioned in the plan', () => {
     const c = cfg({ planFirstMode: true });

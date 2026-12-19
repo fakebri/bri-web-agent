@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import type { AgentConfig, ApprovalMode, TabSessionState } from '../core/types';
+import type {
+  AgentConfig,
+  ApprovalClickAction,
+  ApprovalMode,
+  TabSessionState,
+} from '../core/types';
 import { getNormalizedMcpList } from '../core/state-machine';
 import { describeSessionAllowRule } from '../core/permission-guard';
 
@@ -22,6 +27,13 @@ const emit = defineEmits<{
 const denyReason = ref('');
 const customMcpInput = ref('');
 const rulesOpen = ref(false);
+
+const approvalSummaryDesc = computed(() => {
+  if (props.config.approvalMode === 'auto_all') return '已开启完全自动放行，不再拦截任何调用';
+  if (props.config.approvalMode === 'manual_all') return '所有工具调用均暂停等待人工确认';
+  if (props.config.approvalMode === 'auto_safe') return '自动放行非黑名单操作，拦截高危操作';
+  return '自动放行白名单工具，拦截高危操作';
+});
 
 function setField<K extends keyof AgentConfig>(key: K, value: AgentConfig[K]) {
   emit('updateConfig', { [key]: value });
@@ -301,7 +313,7 @@ function addCustomMcp() {
         <span class="setting-label" style="font-size: 12.5px; font-weight: 600"
           >MCP 工具调用自动审批</span
         >
-        <span class="setting-desc">自动放行白名单工具，拦截高危操作</span>
+        <span class="setting-desc">{{ approvalSummaryDesc }}</span>
       </div>
       <button
         type="button"
@@ -326,8 +338,39 @@ function addCustomMcp() {
       >
         <option value="auto_whitelist">白名单自动放行，其余弹窗人工审批（推荐）</option>
         <option value="auto_safe">除黑名单高危操作外，其余全部自动放行</option>
+        <option value="auto_all">完全自动放行（跳过黑白名单，慎用）</option>
         <option value="manual_all">全部交由人工审批</option>
       </select>
+      <div
+        v-if="config.approvalMode === 'auto_all'"
+        style="font-size: 11px; color: var(--danger); margin-top: 4px"
+      >
+        ⚠ 跳过全部黑白名单与计划期拦截，所有工具调用将直接放行
+      </div>
+    </div>
+
+    <div v-if="config.approvalMode !== 'manual_all'" class="row setting-row-divider">
+      <label class="label">自动审批点击按钮</label>
+      <select
+        class="select"
+        :value="config.approvalClickAction"
+        @change="
+          setField(
+            'approvalClickAction',
+            ($event.target as HTMLSelectElement).value as ApprovalClickAction
+          )
+        "
+      >
+        <option value="allow_once">允许一次（无则点通用允许）</option>
+        <option value="allow_session">本会话始终允许（默认，无则退回允许一次）</option>
+        <option value="always_allow">始终允许（无则退回会话/一次）</option>
+      </select>
+      <div
+        v-if="config.approvalClickAction === 'always_allow'"
+        style="font-size: 11px; color: var(--warn); margin-top: 4px"
+      >
+        Gemini 会记住永久授权，后续同类调用不再弹窗
+      </div>
     </div>
 
     <div v-if="session && session.sessionAllowList.length > 0" class="row setting-row-divider">

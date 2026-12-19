@@ -10,7 +10,9 @@ export type AgentStatus =
   | 'completed'
   | 'stopped';
 
-export type ApprovalMode = 'auto_whitelist' | 'auto_safe' | 'manual_all';
+export type ApprovalMode = 'auto_whitelist' | 'auto_safe' | 'auto_all' | 'manual_all';
+
+export type ApprovalClickAction = 'allow_once' | 'allow_session' | 'always_allow';
 
 export type OrchestratorMode = 'free' | 'template_pool' | 'pinned';
 
@@ -105,6 +107,7 @@ export interface AgentConfig {
   // Permission Guard
   globalAutoApproval: boolean; // Run approval guard globally even when Goal is not active
   approvalMode: ApprovalMode;
+  approvalClickAction: ApprovalClickAction; // Which Gemini button auto-approval prefers to click
   approvalWhitelist: string; // comma/newline separated keywords or regex
   approvalBlacklist: string; // comma/newline separated high-risk patterns
 
@@ -246,7 +249,30 @@ export interface TpsMetrics {
   updatedAt: number;
 }
 
+export interface PendingSend {
+  kind: 'start' | 'steering' | 'continue' | 'verification' | 'handoff_request' | 'handoff_resume';
+  text: string;
+  label: string;
+  // Once dispatched, absence of an acknowledgement must never trigger an automatic resend.
+  dispatched?: boolean;
+}
+
 export interface TabSessionState {
+  entryQueryId?: string;
+  runId?: string;
+  decisionId?: string;
+  pendingSend?: PendingSend;
+  queueItemId?: string;
+  reportSpec?: GoalSpec;
+  reportUrl?: string;
+  reportTitle?: string;
+  reportContext?: Pick<
+    TabSessionState,
+    'contextTokens' | 'contextTurns' | 'contextSource' | 'todoProgress'
+  >;
+  startPending?: boolean;
+  verificationRequested?: boolean;
+  resumeStatus?: 'waiting_gen' | 'cooldown' | 'waiting_approval';
   tabId: number;
   title: string;
   url: string;
@@ -276,6 +302,7 @@ export interface TabSessionState {
   pendingStallRecovery?: boolean;
   steeringQueue: string; // One-shot mid-flight steering prompt for next round
   pendingApproval: PendingApproval | null;
+  sessionAllowPath?: string;
   sessionAllowList: string[]; // Session allow rules (tool name, or shell:<tool>::<command> for shell tools)
   tabOverrides?: TabModeOverrides; // Per-tab mode overrides (Plan / Orchestrator / Evaluator)
   goalSpec?: GoalSpec | null; // Goal-scoped config frozen at Goal start
@@ -303,6 +330,7 @@ export interface UsagePool {
 }
 
 export interface UsageData {
+  accountPath?: string;
   subscriptionTier: string;
   useOverageAiCredits: boolean;
   fiveHourly: UsagePool | null;
@@ -324,6 +352,7 @@ export interface ThinkingPref {
 }
 
 export interface DomObservation {
+  latestQueryId?: string;
   pathname: string;
   title: string;
   url: string;
@@ -350,6 +379,7 @@ export interface DomObservation {
 }
 
 export interface QueuedGoal {
+  needsReview?: boolean;
   id: string;
   text: string;
   createdAt: number;
@@ -372,23 +402,38 @@ export type ContentToBgMessage =
   | { type: 'CONTENT_HEARTBEAT'; obs: DomObservation }
   | { type: 'CONTENT_THINKING_UPDATE'; pref: ThinkingPref }
   | { type: 'CONTENT_REPORT_WIZ_PREFIX'; prefix: string }
-  | { type: 'CONTENT_START_GOAL_COMMAND'; goalText: string; modeOverrides?: TabModeOverrides };
+  | {
+      type: 'CONTENT_START_GOAL_COMMAND';
+      pathname: string;
+      goalText: string;
+      modeOverrides?: TabModeOverrides;
+    };
 
 export type BgToContentCommand =
   | { type: 'CMD_GET_OBS' }
-  | { type: 'CMD_SWITCH_TASK_MODE' }
+  | { type: 'CMD_SWITCH_TASK_MODE'; pathname: string }
   | {
       type: 'CMD_FILL_AND_SEND';
+      pathname: string;
+      operationId: string;
+      taskOnly: boolean;
       text: string;
       mcpMention: string;
       autoPickMention: boolean;
     }
-  | { type: 'CMD_CLICK_APPROVAL'; decision: 'allow' | 'deny' }
-  | { type: 'CMD_CLICK_RETRY' }
+  | { type: 'CMD_CANCEL_SEND'; operationId: string }
+  | {
+      type: 'CMD_CLICK_APPROVAL';
+      decision: 'allow' | 'deny';
+      allowAction?: ApprovalClickAction;
+      promptId: string;
+      pathname: string;
+    }
+  | { type: 'CMD_CLICK_RETRY'; pathname: string }
   | { type: 'CMD_FETCH_USAGE_FALLBACK'; querySignature: string; prefix?: string }
   | { type: 'CMD_DISCOVER_MCPS' }
   | { type: 'CMD_HEALTH_CHECK' }
-  | { type: 'CMD_NEW_CHAT' }
+  | { type: 'CMD_NEW_CHAT'; pathname: string }
   | { type: 'CMD_SYNC_TAB_STATE'; overrides: TabModeOverrides; goalActive: boolean };
 
 export type PanelToBgMessage =
@@ -396,26 +441,29 @@ export type PanelToBgMessage =
   | { type: 'PANEL_UPDATE_CONFIG'; patch: Partial<AgentConfig> }
   | { type: 'PANEL_UPDATE_TAB_OVERRIDES'; tabId: number; patch: TabModeOverrides }
   | { type: 'PANEL_RESET_TAB_OVERRIDES'; tabId: number }
-  | { type: 'PANEL_START_GOAL'; tabId: number }
+  | { type: 'PANEL_START_GOAL'; tabId: number; pathname: string }
   | { type: 'PANEL_PAUSE_GOAL'; tabId: number }
-  | { type: 'PANEL_RESUME_GOAL'; tabId: number }
+  | { type: 'PANEL_RESUME_GOAL'; tabId: number; retryUnconfirmed?: boolean; extend?: boolean }
   | { type: 'PANEL_STOP_GOAL'; tabId: number; reason?: string }
   | { type: 'PANEL_STOP_ALL' }
   | { type: 'PANEL_SET_STEERING'; tabId: number; text: string }
   | {
       type: 'PANEL_APPROVAL_DECISION';
+      promptId: string;
       tabId: number;
       decision: 'allow_once' | 'allow_session' | 'deny';
       denyFeedback?: string;
     }
   | {
       type: 'PANEL_PLAN_DECISION';
+      decisionId: string;
       tabId: number;
       decision: 'approve' | 'revise';
       feedback?: string;
     }
   | {
       type: 'PANEL_REVIEW_DECISION';
+      decisionId: string;
       tabId: number;
       decision: 'accept' | 'reject';
       feedback?: string;
@@ -432,7 +480,13 @@ export type PanelToBgMessage =
   | { type: 'PANEL_QUEUE_REMOVE'; id: string }
   | { type: 'PANEL_QUEUE_MOVE'; id: string; dir: -1 | 1 }
   | { type: 'PANEL_QUEUE_SET_AUTORUN'; enabled: boolean }
-  | { type: 'PANEL_QUEUE_START_NEXT'; tabId: number };
+  | {
+      type: 'PANEL_QUEUE_START_NEXT';
+      tabId: number;
+      pathname: string;
+      itemId: string;
+      retryUnconfirmed?: boolean;
+    };
 
 // ==================== Health check ====================
 
@@ -453,7 +507,7 @@ export interface HealthReport {
 
 export const DEFAULT_CONFIG: AgentConfig = {
   configSchemaVersion: 3,
-  taskModeOnly: true,
+  taskModeOnly: false,
   maxRounds: 8,
   stopKeywords: '[GOAL_DONE]',
   planPauseKeyword: '[PLAN_READY]',
@@ -470,14 +524,14 @@ export const DEFAULT_CONFIG: AgentConfig = {
     '请继续推进当前目标（第 {round}/{max} 轮）。检查上一步执行结果并继续完成剩余工作；只有在所有目标彻底完成并验证无误后，才在回复末尾输出 {keyword}。',
   reflectionPrompt:
     '【看门狗纠偏】检测到最近几轮输出高度重复或停滞。请先暂停重复尝试：1) 列出导致当前卡点的 3 个根因假设；2) 说明你准备切换的新排查或实现路径；3) 再执行下一步最小验证。',
-  verificationGate: true,
+  verificationGate: false,
   verificationPrompt:
     '【独立子 Agent 交叉验收】请不要自行直接宣告结束。请派发一个独立、干净上下文的只读验收子 Agent（Subagent），仅向其提供原始目标、当前 git diff 与实际构建/测试命令，由它以挑刺评审视角独立核查遗漏、边界 Bug 与报错。若发现任何问题请先修复；确认独立验收全部通过后，贴出关键验证输出，并在末尾输出 {verified_keyword}。',
   verifiedKeyword: '[VERIFIED_DONE]',
   requireHumanReviewOnDone: true,
   planFirstMode: false,
   orchestratorParallelMode: false,
-  waitForSubagents: true,
+  waitForSubagents: false,
   orchestratorMode: 'free',
   orchestratorPinnedRule: 'restrict',
   orchestratorPinnedIds: ['researcher', 'coder', 'tester'],
@@ -486,7 +540,8 @@ export const DEFAULT_CONFIG: AgentConfig = {
   desktopNotify: true,
 
   globalAutoApproval: true,
-  approvalMode: 'auto_whitelist',
+  approvalMode: 'auto_safe',
+  approvalClickAction: 'allow_session',
   approvalWhitelist: [
     'read',
     'list',
@@ -540,7 +595,7 @@ export const DEFAULT_CONFIG: AgentConfig = {
     '\\bmkfs\\b',
   ].join('\n'),
 
-  autoLoadProjectDocs: true,
+  autoLoadProjectDocs: false,
   projectPath: '',
   projectDocFiles: 'AGENTS.md, CLAUDE.md',
   projectDocsScope: 'task_mode',

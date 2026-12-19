@@ -79,6 +79,13 @@ pnpm zip:all      # 打包三端 .zip 到 .output/
 | `Alt + Shift + S` | 全局急停（停止所有标签页的 Goal） |
 | `Ctrl + Alt + D`  | 切换 Gemini `/devmode`            |
 
+## 计划（Features List）
+
+- [ ] 加入更新检测
+- [ ] 在面板底部展示项目地址与版权信息
+- [ ] 支持任务模式 / 对话模式分别锁定模型
+- [ ] 增加自定义 Skill（支持文件上传使用）及预设 Skill
+
 ## 开发
 
 ```bash

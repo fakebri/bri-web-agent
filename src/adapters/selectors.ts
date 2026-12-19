@@ -89,6 +89,7 @@ export const SELECTORS = {
   modelResponseNodes:
     'model-response, .model-response-container, .final-response-body, remy-task-card, message-content, .response-content, .markdown',
 
+  sentQueries: 'user-query, .user-query-container',
   userQueryAncestor: 'user-query, .user-query-container, .query-content',
 
   mentionContainers: 'at-mentions-menu-v2, .cdk-overlay-container, [role="listbox"], [role="menu"]',

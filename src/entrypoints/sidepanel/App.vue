@@ -20,6 +20,7 @@ import {
 const {
   snapshot,
   manualTabId,
+  selectTab,
   discoveringMcps,
   discoverMcpError,
   selectedTabId,
@@ -181,7 +182,7 @@ const sideTab = ref<'main' | 'modes'>('main');
       <TabOverview
         :sessions="snapshot.sessions"
         :selected-tab-id="selectedTabId"
-        @select-tab="(id) => (manualTabId = id)"
+        @select-tab="selectTab"
         @focus-tab="(id) => sendBg({ type: 'PANEL_FOCUS_TAB', tabId: id })"
         @stop-all="sendBg({ type: 'PANEL_STOP_ALL' })"
       />
@@ -200,6 +201,7 @@ const sideTab = ref<'main' | 'modes'>('main');
             currentSession &&
             sendBg({
               type: 'PANEL_APPROVAL_DECISION',
+              promptId: currentSession.pendingApproval?.id || '',
               tabId: currentSession.tabId,
               decision,
               denyFeedback,
@@ -248,7 +250,9 @@ const sideTab = ref<'main' | 'modes'>('main');
             margin-bottom: 10px;
           "
         >
-          {{ statusSummary }}
+          <span v-if="manualTabId !== null" @click="manualTabId = null"
+            >固定 #{{ manualTabId }} · 取消固定 · </span
+          >{{ statusSummary }}
         </div>
 
         <div v-if="currentSession" style="display: flex; gap: 8px">
@@ -273,7 +277,7 @@ const sideTab = ref<'main' | 'modes'>('main');
             <button
               class="btn btn-primary"
               style="flex: 1"
-              @click="sendBg({ type: 'PANEL_RESUME_GOAL', tabId: currentSession.tabId })"
+              @click="onStartGoal(currentSession.tabId, 'resume')"
             >
               继续 Goal
             </button>
@@ -300,8 +304,18 @@ const sideTab = ref<'main' | 'modes'>('main');
             </button>
           </template>
 
+          <button
+            v-else-if="currentSession.startPending"
+            type="button"
+            class="btn btn-danger"
+            style="flex: 1"
+            @click="sendBg({ type: 'PANEL_STOP_GOAL', tabId: currentSession.tabId })"
+          >
+            取消启动
+          </button>
           <template v-else>
             <button
+              type="button"
               class="btn btn-primary"
               style="flex: 1"
               @click="onStartGoal(currentSession.tabId)"
@@ -323,6 +337,7 @@ const sideTab = ref<'main' | 'modes'>('main');
           (decision, feedback) =>
             sendBg({
               type: 'PANEL_PLAN_DECISION',
+              decisionId: currentSession!.decisionId || '',
               tabId: currentSession!.tabId,
               decision,
               feedback,
@@ -332,6 +347,7 @@ const sideTab = ref<'main' | 'modes'>('main');
           (decision, feedback) =>
             sendBg({
               type: 'PANEL_REVIEW_DECISION',
+              decisionId: currentSession!.decisionId || '',
               tabId: currentSession!.tabId,
               decision,
               feedback,
@@ -344,16 +360,16 @@ const sideTab = ref<'main' | 'modes'>('main');
         v-show="showGoalQueue"
         :queue="snapshot.goalQueue"
         :auto-run="snapshot.queueAutoRun"
-        :can-start="Boolean(currentSession)"
+        :can-start="
+          !!currentSession &&
+          !currentSession.startPending &&
+          ['idle', 'completed', 'stopped'].includes(currentSession.status)
+        "
         @add="(text) => sendBg({ type: 'PANEL_QUEUE_ADD', text })"
         @remove="(id) => sendBg({ type: 'PANEL_QUEUE_REMOVE', id })"
         @move="(id, dir) => sendBg({ type: 'PANEL_QUEUE_MOVE', id, dir })"
         @set-auto-run="(enabled) => sendBg({ type: 'PANEL_QUEUE_SET_AUTORUN', enabled })"
-        @start-next="
-          () =>
-            currentSession &&
-            sendBg({ type: 'PANEL_QUEUE_START_NEXT', tabId: currentSession.tabId })
-        "
+        @start-next="() => currentSession && onStartGoal(currentSession.tabId, 'queue')"
       />
 
       <!-- Goal Workflow Bar -->

@@ -45,6 +45,8 @@ export function toSessionView(s: TabSessionState): TabSessionState {
   return {
     ...s,
     lastModelText: s.lastModelText ? s.lastModelText.slice(-LAST_TEXT_TAIL) : '',
+    pendingSend: s.pendingSend ? { ...s.pendingSend, text: '' } : undefined,
+    handoffSummary: '',
     preSendModelSnapshot: '',
     recentResponses: [],
   };
@@ -56,6 +58,17 @@ export function toLiteSessionView(s: TabSessionState): TabSessionState {
   return {
     ...v,
     lastModelText: '',
+    goalSpec: null,
+    reportSpec: undefined,
+    reportContext: undefined,
+    reportTitle: undefined,
+    reportUrl: undefined,
+    pendingSend: undefined,
+    steeringQueue: '',
+    sessionAllowList: [],
+    pendingApproval: v.pendingApproval
+      ? { ...v.pendingApproval, summary: '', rawText: undefined }
+      : null,
     logs: [],
     timeline: [],
     tps: { ...v.tps, samples: [] },
@@ -133,6 +146,7 @@ export function createSnapshotHub(
       clearTimeout(timer);
       timer = null;
     }
+    if (ports.size === 0) return;
     const sessions = getSessions();
 
     // Globals diff
@@ -151,10 +165,8 @@ export function createSnapshotHub(
     // Sessions diff (full + lite variants)
     const changedFull = new Map<number, TabSessionState>();
     const changedLite = new Map<number, TabSessionState>();
-    const fullViews = new Map<number, TabSessionState>();
     for (const [id, s] of sessions) {
       const full = toSessionView(s);
-      fullViews.set(id, full);
       const fullSig = viewSignature(full);
       if (lastFullSig.get(id) !== fullSig) {
         lastFullSig.set(id, fullSig);
@@ -176,7 +188,6 @@ export function createSnapshotHub(
       }
     }
 
-    if (ports.size === 0) return;
     if (!hasGlobals && changedFull.size === 0 && changedLite.size === 0 && removed.length === 0) {
       return;
     }
@@ -215,9 +226,10 @@ export function createSnapshotHub(
 
   function addPort(port: chrome.runtime.Port) {
     const ownTabId = typeof port.sender?.tab?.id === 'number' ? port.sender.tab.id : null;
-    const state: PortState = { detail: null, ownTabId };
+    const selected = ownTabId ?? getGlobals().activeTabId;
+    const state: PortState = { detail: new Set(selected == null ? [] : [selected]), ownTabId };
     ports.set(port, state);
-    post(port, { type: 'SNAPSHOT', snapshot: buildScopedSnapshot(state) });
+    post(port, { type: 'SNAPSHOT', ownTabId, snapshot: buildScopedSnapshot(state) });
   }
 
   function removePort(port: chrome.runtime.Port) {

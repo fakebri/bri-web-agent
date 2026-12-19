@@ -210,6 +210,19 @@ describe('blacklist hardening', () => {
       'ask_user'
     );
   });
+
+  it('auto_all mode bypasses blacklist and whitelist rules', () => {
+    const cfg = makeConfig({ approvalMode: 'auto_all', approvalWhitelist: '' });
+    const res = evaluateToolApproval(
+      'run_command',
+      'rm -rf /tmp/x',
+      cfg,
+      [],
+      'rm -rf /tmp/x && git push --force'
+    );
+    assert.equal(res.action, 'allow');
+    assert.equal(res.riskLevel, 'safe');
+  });
 });
 
 describe('weekly quota guard', () => {

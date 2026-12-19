@@ -5,10 +5,14 @@ import {
   collectHeartbeatObservation,
   discoverAvailableMcps,
   fillAndSendPrompt,
+  findActiveApprovalCard,
   findRetryButton,
   forceFullTextOnNextHeartbeat,
+  getApprovalButtonLabel,
   installGlobalSendInterceptor,
+  isInTaskMode,
   openNewChat,
+  resolveApprovalAllowButton,
   switchToTaskMode,
   updateNetworkContext,
   updateNetworkTps,
@@ -87,8 +91,16 @@ export default defineContentScript({
     installGlobalSendInterceptor(() => resolveEffectiveTabConfig(liveConfig, liveTabOverrides), {
       isGoalActive: () => liveGoalActive,
       isSlashMenuOpen: () => slashMenu.isOpen(),
-      onStartGoalCommand: (goalText, modeOverrides) => {
-        sendToBg({ type: 'CONTENT_START_GOAL_COMMAND', goalText, modeOverrides });
+      onStartGoalCommand: async (goalText, modeOverrides) => {
+        const result = await chrome.runtime
+          .sendMessage({
+            type: 'CONTENT_START_GOAL_COMMAND',
+            pathname: location.pathname,
+            goalText,
+            modeOverrides,
+          })
+          .catch(() => undefined);
+        return Boolean(result?.ok || result?.accepted);
       },
     });
 
@@ -227,10 +239,20 @@ export default defineContentScript({
       } catch {}
     }, 20_000);
 
+    let sending: string | null = null;
     // 3. Handle commands from background Service Worker
     chrome.runtime.onMessage.addListener((msg: BgToContentCommand, _sender, sendResponse) => {
       if (!msg || typeof msg !== 'object') return false;
 
+      if ('pathname' in msg && msg.pathname !== location.pathname) {
+        sendResponse({ ok: false, error: 'PATH_CHANGED' });
+        return false;
+      }
+      if (msg.type === 'CMD_CANCEL_SEND') {
+        if (sending === msg.operationId) sending = null;
+        sendResponse({ ok: true });
+        return false;
+      }
       if (msg.type === 'CMD_GET_OBS') {
         sendResponse(collectDomObservation());
         return false;
@@ -256,7 +278,23 @@ export default defineContentScript({
       }
 
       if (msg.type === 'CMD_FILL_AND_SEND') {
-        fillAndSendPrompt(msg.text, msg.mcpMention, msg.autoPickMention)
+        if (sending) {
+          sendResponse({ ok: false, error: 'BUSY' });
+          return false;
+        }
+        sending = msg.operationId;
+        fillAndSendPrompt(
+          msg.text,
+          msg.mcpMention,
+          msg.autoPickMention,
+          () =>
+            sending === msg.operationId &&
+            location.pathname === msg.pathname &&
+            (!msg.taskOnly || isInTaskMode())
+        )
+          .finally(() => {
+            if (sending === msg.operationId) sending = null;
+          })
           .then((res) => sendResponse(res))
           .catch((err) =>
             sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) })
@@ -265,9 +303,19 @@ export default defineContentScript({
       }
 
       if (msg.type === 'CMD_CLICK_APPROVAL') {
-        const ok = clickApprovalDecision(msg.decision);
-        sendResponse({ ok });
-        return false;
+        const allowAction = msg.allowAction || 'allow_once';
+        const card = findActiveApprovalCard();
+        const targetBtn =
+          card && card.id === msg.promptId
+            ? msg.decision === 'allow'
+              ? resolveApprovalAllowButton(card, allowAction)
+              : card.denyBtn
+            : null;
+        const clickedLabel = targetBtn ? getApprovalButtonLabel(targetBtn) : undefined;
+        clickApprovalDecision(msg.decision, msg.promptId, msg.pathname, allowAction)
+          .then((ok) => sendResponse(ok && clickedLabel ? { ok, clickedLabel } : { ok }))
+          .catch(() => sendResponse({ ok: false }));
+        return true;
       }
 
       if (msg.type === 'CMD_CLICK_RETRY') {

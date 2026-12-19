@@ -36,6 +36,24 @@ export function isTurnFinished(t: TurnTiming): boolean {
   );
 }
 
+export function roundLimitReached(session: TabSessionState, config: AgentConfig): boolean {
+  return config.maxRounds > 0 && session.currentRound >= config.maxRounds;
+}
+
+export function budgetStop(
+  session: TabSessionState,
+  config: AgentConfig
+): SettleOutcome & { kind: 'stop' } {
+  return {
+    kind: 'stop',
+    status:
+      config.requireHumanReviewOnDone && session.planApproved && !session.steeringQueue.trim()
+        ? 'pending_review'
+        : 'paused',
+    reason: `已用完 ${session.currentRound}/${config.maxRounds} 轮，尚未确认完成。请验收或增加轮次后继续`,
+  };
+}
+
 function doneOrReview(
   config: AgentConfig,
   reviewReason: string,
@@ -135,7 +153,12 @@ export function settleTurn(
 
   // a. Verified completion keyword (matches both when verificationTriggered is active and when
   //    a prior intermediate subagent-wait / fix turn cleared verificationTriggered)
-  if (!inUnapprovedPlanPhase && config.verificationGate && config.verifiedKeyword.trim()) {
+  if (
+    !inUnapprovedPlanPhase &&
+    config.verificationGate &&
+    (session.verificationTriggered || session.verificationRequested) &&
+    config.verifiedKeyword.trim()
+  ) {
     const verifiedMatch = checkKeywordMatch(signalText, config.verifiedKeyword, config);
     if (verifiedMatch) {
       session.verificationTriggered = false;
@@ -147,6 +170,7 @@ export function settleTurn(
     }
   }
   if (session.verificationTriggered) {
+    session.verificationRequested = true;
     // No verified keyword -> keep fixing; a later stop keyword re-triggers verification
     session.verificationTriggered = false;
     pushLog(session, '模型未输出最终验收词，继续推进修复与验证', 'warn');
@@ -170,6 +194,7 @@ export function settleTurn(
     : checkKeywordMatch(signalText, config.stopKeywords, config);
   if (matchedKw) {
     if (config.verificationGate && !session.verificationTriggered) {
+      if (roundLimitReached(session, config)) return budgetStop(session, config);
       session.verificationTriggered = true;
       pushLog(session, `第 ${round} 轮命中「${matchedKw}」，触发独立子 Agent 交叉验收…`, 'info');
       return { kind: 'cooldown', seconds: Math.max(2, Number(config.cooldownSec) || 0) };
@@ -225,15 +250,7 @@ export function settleTurn(
     session.consecutiveLoopHits = 0;
   }
 
-  // f. Max rounds
-  const maxR = Number(config.maxRounds) || 0;
-  if (maxR > 0 && round >= maxR) {
-    return doneOrReview(
-      config,
-      `已跑满设定的 ${round}/${maxR} 轮，等待你在侧边栏验收或打回继续`,
-      `已完成设定的 ${round}/${maxR} 轮，自动停止`
-    );
-  }
+  if (roundLimitReached(session, config)) return budgetStop(session, config);
 
   // g. Step mode
   const stepN = Number(config.stepEveryNRounds) || 0;
@@ -263,7 +280,8 @@ export function pickNextPromptKind(
 ): NextPromptKind {
   if (session.handoffStage === 'navigating') return 'handoff_resume';
   if (session.verificationTriggered) return 'verification';
-  if (config && shouldRequestHandoff(session, config)) return 'handoff_request';
+  if (session.planApproved && config && shouldRequestHandoff(session, config))
+    return 'handoff_request';
   if (session.steeringQueue.trim()) return 'steering';
   return 'continue';
 }

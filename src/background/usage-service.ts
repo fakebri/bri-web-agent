@@ -1,4 +1,5 @@
-import type { UsageState } from '../core/types';
+import { accountPath } from '../core/engine/dispatch';
+import type { UsageData, UsageState } from '../core/types';
 import {
   discoverLatestQuerySignature,
   fetchUsageQuotaRemote,
@@ -42,8 +43,7 @@ export function createUsageService(deps: UsageServiceDeps) {
   function extractAccountPrefixFromUrl(url?: string): string {
     if (!url) return '';
     try {
-      const m = new URL(url).pathname.match(/^(\/u\/\d+)(?:\/|$)/);
-      return m ? m[1] : '';
+      return accountPath(new URL(url).pathname);
     } catch {
       return '';
     }
@@ -64,7 +64,8 @@ export function createUsageService(deps: UsageServiceDeps) {
           const timer = setTimeout(() => ctrl.abort(), 8000);
           try {
             const m = location.pathname.match(/^(\/u\/\d+)(?:\/|$)/);
-            const cleanPrefix = (m ? m[1] : '') || (pref && pref.startsWith('/') ? pref : '');
+            const cleanPrefix = m?.[1] || '';
+            if (cleanPrefix !== pref) throw Error('额度查询期间账号已变化');
             const base = `${cleanPrefix}/_/BardChatUi/graphql`;
             const win = window as unknown as {
               __gwaXsrfCache?: { prefix: string; token: string; at: number };
@@ -132,22 +133,56 @@ export function createUsageService(deps: UsageServiceDeps) {
       .then((results) => results?.[0]?.result || { ok: false, error: '页面脚本无返回' })
       .catch((err) => ({ ok: false, error: err instanceof Error ? err.message : String(err) }));
 
-    const timeoutPromise = new Promise<{ ok: boolean; error: string }>((resolve) =>
-      setTimeout(() => resolve({ ok: false, error: '额度查询超时，请重试' }), 10_000)
-    );
-    return Promise.race([execPromise, timeoutPromise]);
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<{ ok: boolean; error: string }>((resolve) => {
+      timeout = setTimeout(() => resolve({ ok: false, error: '额度查询超时，请重试' }), 10_000);
+    });
+    return Promise.race([execPromise, timeoutPromise]).finally(() => clearTimeout(timeout));
   }
 
-  async function refreshUsageQuota() {
-    if (deps.usage.loading) return;
+  // A background Goal can wake while the user is looking at another account.
+  // Keep its fresh result separate from the usage card shown for the active account.
+  const byAccount = new Map<string, UsageData | null>();
+  function usageForPath(pathname: string): UsageData | null {
+    const prefix = accountPath(pathname);
+    if (byAccount.has(prefix)) return byAccount.get(prefix) ?? null;
+    return deps.usage.data?.accountPath === prefix ? deps.usage.data : null;
+  }
+
+  const pending = new Map<string, Promise<UsageData | null>>();
+  function refreshUsageQuota(target?: { tabId: number; pathname: string }) {
+    const key = target ? target.tabId + ':' + target.pathname : 'active';
+    const current = pending.get(key);
+    if (current) return current;
+    const request = refresh(target && { tabId: target.tabId, pathname: target.pathname }).finally(
+      () => {
+        pending.delete(key);
+        deps.usage.loading = pending.size > 0;
+        deps.onChange();
+      }
+    );
+    pending.set(key, request);
+    return request;
+  }
+
+  async function refresh(target?: { tabId: number; pathname: string }): Promise<UsageData | null> {
     deps.usage.loading = true;
     deps.usage.error = null;
     deps.onChange();
 
+    let queriedPrefix: string | undefined;
     try {
-      const tabs = await findGeminiTabs();
-      const tabPrefix = tabs.map((t) => extractAccountPrefixFromUrl(t.url)).find(Boolean) || '';
-      const effectivePrefix = tabPrefix || deps.getWizPrefix();
+      const all = await findGeminiTabs();
+      const selected = target ? all.find((t) => t.id === target.tabId) : all[0];
+      if (target && (!selected?.url || new URL(selected.url).pathname !== target.pathname))
+        throw Error('原对话或账号未就绪');
+      const effectivePrefix = selected
+        ? extractAccountPrefixFromUrl(selected.url)
+        : deps.getWizPrefix();
+      queriedPrefix = effectivePrefix;
+      const tabs = all.filter((t) =>
+        target ? t.id === target.tabId : extractAccountPrefixFromUrl(t.url) === effectivePrefix
+      );
 
       // 1. Execute same-origin fetch directly in an open Gemini tab's MAIN world via chrome.scripting
       //    (works immediately even right after extension reload without refreshing the page,
@@ -184,9 +219,14 @@ export function createUsageService(deps: UsageServiceDeps) {
         }
 
         if (parsed) {
-          deps.usage.data = parsed;
-          await saveUsageCache(parsed);
-          return;
+          parsed.accountPath = effectivePrefix;
+          byAccount.set(effectivePrefix, parsed);
+          if (!target || deps.getActiveTabId() === tab.id) {
+            deps.usage.data = parsed;
+            deps.usage.error = null;
+            await saveUsageCache(parsed);
+          }
+          return parsed;
         }
         lastError = '接口未返回用量数据（请确认已登录 Gemini）';
       }
@@ -204,15 +244,18 @@ export function createUsageService(deps: UsageServiceDeps) {
           await saveUsageSignature(newSig);
         }
       );
+      data.accountPath = effectivePrefix;
+      byAccount.set(effectivePrefix, data);
       deps.usage.data = data;
       await saveUsageCache(data);
+      return data;
     } catch (err) {
-      deps.usage.error = err instanceof Error ? err.message : '获取失败';
-    } finally {
-      deps.usage.loading = false;
-      deps.onChange();
+      if (queriedPrefix !== undefined) byAccount.set(queriedPrefix, null);
+      if (!target || target.tabId === deps.getActiveTabId())
+        deps.usage.error = err instanceof Error ? err.message : '获取失败';
+      return null;
     }
   }
 
-  return { refreshUsageQuota, findGeminiTabs };
+  return { refreshUsageQuota, findGeminiTabs, usageForPath };
 }

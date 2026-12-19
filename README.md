@@ -4,6 +4,8 @@
 
 把多轮 Goal 自动续跑、斜杠命令、多智能体编排、额度监控、MCP 审批风控和任务模式思考等级解锁整合进一个小巧的浮窗和侧边栏里。
 
+> 推荐配合 [Desktop Commander Remote MCP](https://desktopcommander.app/help/getting-started/connect-to-gemini) 使用，以使用网页版额度实现近似本机 Agent 的能力。
+
 ## 界面预览
 
 <table>

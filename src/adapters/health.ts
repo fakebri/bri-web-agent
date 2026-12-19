@@ -7,6 +7,7 @@ import {
   isVisible,
 } from './gemini-dom';
 import type { HealthCheckItem, HealthLevel, HealthReport } from '../core/types';
+import { IS_STORE_BUILD } from '../core/build-flags';
 
 export type { HealthCheckItem, HealthLevel, HealthReport };
 
@@ -123,7 +124,9 @@ export function runDomHealthCheck(): HealthReport {
     mainBridgeSeenAt ? 'ok' : 'fail',
     mainBridgeSeenAt
       ? `最近通信 ${ago(mainBridgeSeenAt)}`
-      : '未收到主世界脚本消息（devmode / 思考等级解锁 / 网络遥测可能失效，请刷新页面）'
+      : IS_STORE_BUILD
+        ? '未收到主世界脚本消息（思考等级同步 / 网络遥测可能失效，请刷新页面）'
+        : '未收到主世界脚本消息（devmode / 思考等级解锁 / 网络遥测可能失效，请刷新页面）'
   );
 
   add(

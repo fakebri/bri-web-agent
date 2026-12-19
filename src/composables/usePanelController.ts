@@ -15,6 +15,7 @@ import {
   WORKFLOW_PRESETS,
 } from '../core/state-machine';
 import { createInitialUpdateState, shouldShowUpdateBanner } from '../core/update-check';
+import { IS_STORE_BUILD } from '../core/build-flags';
 import { shouldShowGoalQueue } from '../core/goal-queue';
 import { setBothModelLocks, updateModelLockPref } from '../core/model-lock';
 import { buildGoalReportMarkdown, buildReportFilename } from '../core/report';
@@ -577,7 +578,9 @@ export function usePanelController(options?: UsePanelControllerOptions) {
     }
   }
 
-  const showUpdateBanner = computed(() => shouldShowUpdateBanner(snapshot.value.update));
+  const showUpdateBanner = computed(
+    () => !IS_STORE_BUILD && shouldShowUpdateBanner(snapshot.value.update)
+  );
 
   function onCheckUpdate() {
     void sendBg({ type: 'PANEL_CHECK_UPDATE' });

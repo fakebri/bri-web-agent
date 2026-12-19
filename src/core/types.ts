@@ -486,7 +486,6 @@ export type BgToContentCommand =
       pathname: string;
     }
   | { type: 'CMD_CLICK_RETRY'; pathname: string }
-  | { type: 'CMD_FETCH_USAGE_FALLBACK'; querySignature: string; prefix?: string }
   | { type: 'CMD_DISCOVER_MCPS' }
   | { type: 'CMD_DISCOVER_MODELS' }
   | { type: 'CMD_HEALTH_CHECK' }

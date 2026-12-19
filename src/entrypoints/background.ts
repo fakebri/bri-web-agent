@@ -33,6 +33,7 @@ import {
   snapshotGoalSpec,
 } from '../core/state-machine';
 import { buildSessionAllowRule, evaluateToolApproval } from '../core/permission-guard';
+import { IS_STORE_BUILD } from '../core/build-flags';
 import {
   budgetStop,
   roundLimitReached,
@@ -114,21 +115,23 @@ export default defineBackground(() => {
     }
   };
   const update: UpdateState = createInitialUpdateState(getManifestVersion() || '0.0.0');
-  const updateService = createUpdateService({
-    state: update,
-    getCurrentVersion: () => getManifestVersion() || '0.0.0',
-    loadCache: loadUpdateCache,
-    saveCache: saveUpdateCache,
-    onChange: () => broadcastSnapshot(false),
-    onNewVersion: (next) => {
-      if (!next.latestVersion) return;
-      notifyUser(
-        'Bri Web Agent 发现新版本',
-        `v${next.latestVersion} 已发布（当前 v${next.currentVersion}），点击前往 Releases 下载。`,
-        { id: `${NOTIFY_UPDATE_PREFIX}${next.latestVersion}` }
-      );
-    },
-  });
+  const updateService = IS_STORE_BUILD
+    ? null
+    : createUpdateService({
+        state: update,
+        getCurrentVersion: () => getManifestVersion() || '0.0.0',
+        loadCache: loadUpdateCache,
+        saveCache: saveUpdateCache,
+        onChange: () => broadcastSnapshot(false),
+        onNewVersion: (next) => {
+          if (!next.latestVersion) return;
+          notifyUser(
+            'Bri Web Agent 发现新版本',
+            `v${next.latestVersion} 已发布（当前 v${next.currentVersion}），点击前往 Releases 下载。`,
+            { id: `${NOTIFY_UPDATE_PREFIX}${next.latestVersion}` }
+          );
+        },
+      });
 
   const sessions = new Map<number, TabSessionState>();
   const sendingLocks = new Map<number, string>();
@@ -286,7 +289,7 @@ export default defineBackground(() => {
         goalQueue = savedQueue.items;
         queueAutoRun = savedQueue.autoRun;
 
-        await updateService.hydrate();
+        await updateService?.hydrate();
         await hydratePersistedSessions();
 
         // Service worker restarted mid-cooldown: re-arm wall-clock wake-ups (timers do not survive)
@@ -301,11 +304,13 @@ export default defineBackground(() => {
 
         // Set up persistent MV3 alarms
         chrome.alarms.create(ALARM_TICK, { periodInMinutes: 0.5 });
-        chrome.alarms.create(ALARM_UPDATE, { periodInMinutes: UPDATE_CHECK_INTERVAL_MINUTES });
+        if (!IS_STORE_BUILD) {
+          chrome.alarms.create(ALARM_UPDATE, { periodInMinutes: UPDATE_CHECK_INTERVAL_MINUTES });
+        }
         scheduleUsageAlarm();
         void refreshUsageQuota();
-        if (getManifestVersion()) {
-          void updateService.checkForUpdates(false);
+        if (!IS_STORE_BUILD && getManifestVersion()) {
+          void updateService?.checkForUpdates(false);
         }
 
         await refreshActiveTab();
@@ -1816,11 +1821,12 @@ export default defineBackground(() => {
       return { ok: true };
     },
     PANEL_CHECK_UPDATE: async () => {
+      if (IS_STORE_BUILD || !updateService) return { ok: true, update: { ...update } };
       await updateService.checkForUpdates(true);
       return { ok: !update.error, update: { ...update } };
     },
     PANEL_DISMISS_UPDATE: async (msg) => {
-      await updateService.dismiss(msg.version);
+      await updateService?.dismiss(msg.version);
       return { ok: true };
     },
     PANEL_FOCUS_TAB: async (msg) => {
@@ -2107,8 +2113,8 @@ export default defineBackground(() => {
     }
 
     if (alarm.name === ALARM_UPDATE) {
-      if (getManifestVersion()) {
-        await updateService.checkForUpdates(false);
+      if (!IS_STORE_BUILD && getManifestVersion()) {
+        await updateService?.checkForUpdates(false);
       }
       return;
     }
@@ -2236,7 +2242,7 @@ export default defineBackground(() => {
   });
 
   chrome.notifications.onClicked?.addListener((notificationId) => {
-    if (notificationId.startsWith(NOTIFY_UPDATE_PREFIX)) {
+    if (!IS_STORE_BUILD && notificationId.startsWith(NOTIFY_UPDATE_PREFIX)) {
       void initOnce()
         .then(async () => {
           const url = sanitizeReleaseUrl(update.releaseUrl);

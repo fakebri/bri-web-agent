@@ -24,7 +24,6 @@ import {
   markNetworkTelemetrySeen,
   runDomHealthCheck,
 } from '../adapters/health';
-import { parseUsageResponse } from '../adapters/usage-api';
 import FloatingOverlay from '../components/FloatingOverlay.vue';
 import baseStyleCss from './sidepanel/style.css?inline';
 import overlayStyleCss from '../components/overlay.css?inline';
@@ -140,64 +139,6 @@ export default defineContentScript({
     });
     window.postMessage({ source: 'GWA_ISOLATED_BRIDGE', kind: 'REQUEST_MODELS' }, location.origin);
 
-    const pendingUsageRequests = new Map<
-      string,
-      (payload: { ok: boolean; status: number; text?: string; error?: string }) => void
-    >();
-
-    function fetchUsageViaMainWorld(
-      querySignature: string,
-      prefix?: string
-    ): Promise<{ ok: boolean; data?: any; needsSignatureRotation?: boolean; error?: string }> {
-      return new Promise((resolve) => {
-        const requestId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-        const timer = window.setTimeout(() => {
-          pendingUsageRequests.delete(requestId);
-          resolve({ ok: false, error: '主世界额度查询超时（请刷新 Gemini 页面）' });
-        }, 12_000);
-
-        pendingUsageRequests.set(requestId, (payload) => {
-          window.clearTimeout(timer);
-          pendingUsageRequests.delete(requestId);
-          if (!payload.ok) {
-            resolve({
-              ok: false,
-              error: payload.error || `HTTP ${payload.status || 'ERR'}`,
-            });
-            return;
-          }
-          try {
-            const rawText = String(payload.text || '')
-              .trim()
-              .replace(/^\)\]\}'\s*/, '');
-            const parsed = parseUsageResponse(JSON.parse(rawText));
-            if (parsed) {
-              resolve({ ok: true, data: parsed });
-            } else {
-              resolve({ ok: false, needsSignatureRotation: true, error: '接口未返回用量数据' });
-            }
-          } catch (err) {
-            resolve({
-              ok: false,
-              needsSignatureRotation: true,
-              error: err instanceof Error ? err.message : '解析用量数据失败',
-            });
-          }
-        });
-
-        window.postMessage(
-          {
-            source: 'GWA_ISOLATED_BRIDGE',
-            kind: 'FETCH_USAGE',
-            requestId,
-            querySignature,
-            prefix: prefix || '',
-          },
-          location.origin
-        );
-      });
-    }
-
     let lastFastHeartbeatAt = 0;
 
     window.addEventListener('message', (event) => {
@@ -214,9 +155,6 @@ export default defineContentScript({
         thinkingGuard.updateModelCatalog(data.payload);
       } else if (data.kind === 'WIZ_PREFIX' && typeof data.payload === 'string') {
         sendToBg({ type: 'CONTENT_REPORT_WIZ_PREFIX', prefix: data.payload });
-      } else if (data.kind === 'FETCH_USAGE_RESULT' && data.payload?.requestId) {
-        const cb = pendingUsageRequests.get(String(data.payload.requestId));
-        if (cb) cb(data.payload);
       } else if (data.kind === 'CONTEXT_TELEMETRY' && data.payload) {
         const p = data.payload;
         updateNetworkContext(
@@ -340,15 +278,6 @@ export default defineContentScript({
           sendResponse({ ok: false });
         }
         return false;
-      }
-
-      if (msg.type === 'CMD_FETCH_USAGE_FALLBACK') {
-        fetchUsageViaMainWorld(msg.querySignature, msg.prefix)
-          .then((res) => sendResponse(res))
-          .catch((err) =>
-            sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) })
-          );
-        return true; // async
       }
 
       if (msg.type === 'CMD_HEALTH_CHECK') {

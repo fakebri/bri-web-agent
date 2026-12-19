@@ -6,6 +6,7 @@ import {
   parseLengthPrefixedFrames,
 } from '../core/context-telemetry';
 import { parseModelCatalogFromOtAQ7b } from '../core/model-lock';
+import { IS_STORE_BUILD } from '../core/build-flags';
 import type { ModelOption } from '../core/types';
 
 /**
@@ -42,15 +43,17 @@ export default defineContentScript({
 
     function patchWizData(obj: any) {
       if (!obj || typeof obj !== 'object') return obj;
-      const raw = obj.TSDtV;
-      if (typeof raw === 'string' && raw.includes(DEVMODE_FLAG_ID)) {
-        try {
-          const parsed = JSON.parse(raw);
-          if (parsed && parsed.flags && parsed.flags[DEVMODE_FLAG_ID] !== true) {
-            parsed.flags[DEVMODE_FLAG_ID] = true;
-            obj.TSDtV = JSON.stringify(parsed);
-          }
-        } catch {}
+      if (!IS_STORE_BUILD) {
+        const raw = obj.TSDtV;
+        if (typeof raw === 'string' && raw.includes(DEVMODE_FLAG_ID)) {
+          try {
+            const parsed = JSON.parse(raw);
+            if (parsed && parsed.flags && parsed.flags[DEVMODE_FLAG_ID] !== true) {
+              parsed.flags[DEVMODE_FLAG_ID] = true;
+              obj.TSDtV = JSON.stringify(parsed);
+            }
+          } catch {}
+        }
       }
       const prefix = extractWizPrefix(obj);
       if (prefix) {
@@ -59,18 +62,20 @@ export default defineContentScript({
       return obj;
     }
 
-    // 1. /devmode unlock & locale redirect
-    try {
-      if (location.pathname === '/devmode' || location.pathname.startsWith('/devmode/')) {
-        const url = new URL(location.href);
-        const hl = url.searchParams.get('hl') || '';
-        if (!hl.toLowerCase().startsWith('en')) {
-          url.searchParams.set('hl', 'en');
-          location.replace(url.toString());
-          return;
+    // 1. /devmode unlock & locale redirect (disabled in store builds)
+    if (!IS_STORE_BUILD) {
+      try {
+        if (location.pathname === '/devmode' || location.pathname.startsWith('/devmode/')) {
+          const url = new URL(location.href);
+          const hl = url.searchParams.get('hl') || '';
+          if (!hl.toLowerCase().startsWith('en')) {
+            url.searchParams.set('hl', 'en');
+            location.replace(url.toString());
+            return;
+          }
         }
-      }
-    } catch {}
+      } catch {}
+    }
 
     const win = window as any;
     if (win.WIZ_global_data) {
@@ -91,16 +96,18 @@ export default defineContentScript({
       } catch {}
     }
 
-    window.addEventListener('keydown', (e) => {
-      if (e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey && e.key.toLowerCase() === 'd') {
-        e.preventDefault();
-        if (location.pathname === '/devmode' || location.pathname.startsWith('/devmode/')) {
-          location.href = 'https://gemini.google.com/app';
-        } else {
-          location.href = 'https://gemini.google.com/devmode?hl=en';
+    if (!IS_STORE_BUILD) {
+      window.addEventListener('keydown', (e) => {
+        if (e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey && e.key.toLowerCase() === 'd') {
+          e.preventDefault();
+          if (location.pathname === '/devmode' || location.pathname.startsWith('/devmode/')) {
+            location.href = 'https://gemini.google.com/app';
+          } else {
+            location.href = 'https://gemini.google.com/devmode?hl=en';
+          }
         }
-      }
-    });
+      });
+    }
 
     // 2. Patch otAQ7b thinking levels
     function deepClone<T>(val: T): T {
@@ -818,61 +825,7 @@ export default defineContentScript({
       };
     }
 
-    // 3. Same-origin Usage GraphQL proxy in MAIN world (preserves real Origin/Referer & cookies)
-    let cachedMainXsrfToken: string | null = null;
-    let cachedMainXsrfPrefix = '';
-
-    async function fetchMainXsrfToken(cleanPrefix: string, forceRefresh: boolean): Promise<string> {
-      if (!forceRefresh && cachedMainXsrfToken && cachedMainXsrfPrefix === cleanPrefix) {
-        return cachedMainXsrfToken;
-      }
-      const res = await origFetch(`${cleanPrefix}/_/BardChatUi/graphql/xsrfToken`, {
-        credentials: 'include',
-      });
-      if (!res.ok) {
-        throw new Error(`XSRF HTTP ${res.status}`);
-      }
-      const raw = (await res.text()).trim();
-      const cleaned = raw.replace(/^\)\]\}'\s*/, '');
-      let token = cleaned;
-      if (cleaned.startsWith('{')) {
-        try {
-          const obj = JSON.parse(cleaned);
-          token = obj.token || obj.xsrfToken || cleaned;
-        } catch {}
-      }
-      cachedMainXsrfToken = token;
-      cachedMainXsrfPrefix = cleanPrefix;
-      return token;
-    }
-
-    async function executeMainUsageQuery(
-      cleanPrefix: string,
-      token: string,
-      querySignature: string
-    ): Promise<Response> {
-      return origFetch(
-        `${cleanPrefix}/_/BardChatUi/graphql/schemas/GEMINI_WEB_GRAPHQL/executeQuery`,
-        {
-          method: 'POST',
-          credentials: 'include',
-          headers: {
-            Accept: 'application/json',
-            'Content-Type': 'application/json',
-            'X-Framework-XSRF-Token': token,
-          },
-          body: JSON.stringify({
-            querySignature,
-            variables: {
-              includeUsageLimits: true,
-              g1Request: { entrypoints: ['GEMINI_USAGE_SETTINGS_UPGRADE_BANNER'] },
-              workspaceRequest: { recommendationsForSurfaceRequests: [] },
-            },
-          }),
-        }
-      );
-    }
-
+    // 3. Bridge requests from the isolated content script (health ping & cached model catalog)
     window.addEventListener('message', (event) => {
       if (event.source !== window || event.origin !== location.origin) return;
       const data = event.data;
@@ -888,41 +841,7 @@ export default defineContentScript({
         if (latestModelCatalog.length > 0) {
           postToIsolated('MODEL_CATALOG', latestModelCatalog);
         }
-        return;
       }
-      if (!data || data.source !== 'GWA_ISOLATED_BRIDGE' || data.kind !== 'FETCH_USAGE') return;
-      const requestId = String(data.requestId || '');
-      const querySignature = String(data.querySignature || '');
-      const rawPrefix =
-        (typeof data.prefix === 'string' && data.prefix) ||
-        extractWizPrefix(win.WIZ_global_data) ||
-        (location.pathname.match(/^(\/u\/\d+)/)?.[1] ?? '');
-      const cleanPrefix = rawPrefix && rawPrefix.startsWith('/') ? rawPrefix : '';
-
-      (async () => {
-        try {
-          let token = await fetchMainXsrfToken(cleanPrefix, false);
-          let res = await executeMainUsageQuery(cleanPrefix, token, querySignature);
-          if (res.status === 400 || res.status === 401 || res.status === 403) {
-            token = await fetchMainXsrfToken(cleanPrefix, true);
-            res = await executeMainUsageQuery(cleanPrefix, token, querySignature);
-          }
-          const text = await res.text();
-          postToIsolated('FETCH_USAGE_RESULT', {
-            requestId,
-            ok: res.ok,
-            status: res.status,
-            text,
-          });
-        } catch (err) {
-          postToIsolated('FETCH_USAGE_RESULT', {
-            requestId,
-            ok: false,
-            status: 0,
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
-      })();
     });
 
     // Re-report WIZ prefix after DOM ready if already initialized

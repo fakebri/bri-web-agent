@@ -27,6 +27,29 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm zip:all
+      - name: Verify Tag and Manifest Versions Match
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            const tagVer = process.env.GITHUB_REF_NAME.replace(/^v/, "");
+            const pkgVer = JSON.parse(readFileSync("package.json", "utf8")).version;
+            const manifests = [
+              ".output/chrome-mv3/manifest.json",
+              ".output/edge-mv3/manifest.json",
+              ".output/firefox-mv2/manifest.json",
+            ];
+            if (tagVer !== pkgVer) {
+              throw new Error(`Tag version (${tagVer}) !== package.json version (${pkgVer})`);
+            }
+            for (const path of manifests) {
+              const ver = JSON.parse(readFileSync(path, "utf8")).version;
+              if (ver !== pkgVer) {
+                throw new Error(`${path} version (${ver}) !== package.json version (${pkgVer})`);
+              }
+            }
+            console.log(`Verified version ${pkgVer} across tag, package.json, and all 3 manifests.`);
+          '
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:

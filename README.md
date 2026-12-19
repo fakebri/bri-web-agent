@@ -31,10 +31,10 @@
 ## 功能
 
 - **Goal Workflow**：设定目标后自动多轮推进，内置「极速直跑 / 标准开发 / 并行攻坚 / 无人值守」四套预设，支持方案确认、交叉验收、人工介入、任务队列与 Markdown 报告导出。
-- **模式与斜杠命令**：支持按标签页独立配置多智能体并行与独立验收；任务模式输入框打 `/` 可快速触发 `/plan`、`/multi`、`/verify`、`/goal`。
+- **模式、斜杠命令与 Skill**：支持按标签页独立配置多智能体并行、独立验收与启用 Skill；支持内置预设及本地 `.md` / `.txt` 自定义 Skill 导入导出；输入框打 `/` 可唤出 `/skill:` 命令，任务模式下还可组合 `/plan`、`/multi`、`/verify`、`/goal`。
 - **额度与上下文监控**：悬浮胶囊实时显示 5 小时 / 7 天额度与重置时间、流式输出速度（TPS）和上下文占用；触达阈值自动暂停，刷新后自动恢复。
 - **工具审批与项目上下文**：MCP 工具调用支持白名单放行与高危命令拦截（支持桌面通知直接放行/拒绝）；可配置项目地址与规范文件，新对话首轮自动带入。
-- **任务模式增强**：解锁任务模式思考等级并防止被重置、异常自动重试与死循环检测，支持 `Ctrl+Alt+D` 切换 `/devmode`。
+- **任务模式与模型增强**：支持任务模式与对话模式分别锁定模型、任务模式思考等级同步与防重置、异常自动重试与死循环检测；GitHub 发行版额外支持 `Ctrl+Alt+D` 切换 `/devmode` 与新版本自动检测。
 
 ## 安装
 
@@ -52,9 +52,12 @@
 
 ```bash
 pnpm install
-pnpm build:all    # 构建 Chrome / Edge / Firefox 到 .output/
-pnpm zip:all      # 打包三端 .zip 到 .output/
+pnpm build:all          # 构建 Chrome / Edge / Firefox（GitHub 发行版）到 .output/
+pnpm zip:all            # 打包三端 .zip（GitHub 发行版）到 .output/
+pnpm zip:store:all      # 打包商店版 .zip（关闭自更新与 /devmode 改写）
 ```
+
+> 说明：商店版（`STORE_BUILD=1`）会移除 GitHub Releases 自更新检测及 `/devmode` 内部开关改写，详见 [PRIVACY.md](PRIVACY.md) 与 [docs/store-submission.md](docs/store-submission.md)。
 
 构建产物位于 `.output/chrome-mv3`、`.output/edge-mv3` 和 `.output/firefox-mv2`，按上面的步骤加载即可。
 

@@ -23,9 +23,9 @@ const MENU_CSS = `
   position: fixed;
   z-index: 2147483640;
   box-sizing: border-box;
-  min-width: 280px;
-  max-width: 380px;
-  max-height: 320px;
+  min-width: 300px;
+  max-width: 460px;
+  max-height: 344px;
   overflow-y: auto;
   padding: 5px;
   border-radius: 12px;
@@ -288,7 +288,10 @@ export function installSlashCommandMenu(
     }
 
     menuEl.style.display = 'block';
-    const menuH = Math.ceil(menuEl.getBoundingClientRect().height || menuEl.offsetHeight || 160);
+    menuEl.style.maxWidth = `${Math.max(240, Math.min(460, window.innerWidth - 24))}px`;
+    const menuRect = menuEl.getBoundingClientRect();
+    const menuH = Math.ceil(menuRect.height || menuEl.offsetHeight || 160);
+    const menuW = Math.ceil(menuRect.width || menuEl.offsetWidth || 380);
     const inputContainer = editor.closest?.(SELECTORS.inputContainers);
     const containerTop = inputContainer?.getBoundingClientRect().top;
     const anchorTop =
@@ -296,7 +299,7 @@ export function installSlashCommandMenu(
         ? containerTop
         : rect.top;
     const top = Math.max(10, anchorTop - menuH - 10);
-    const left = Math.max(10, Math.min(rect.left, window.innerWidth - 360));
+    const left = Math.max(10, Math.min(rect.left, window.innerWidth - menuW - 12));
     menuEl.style.left = `${Math.round(left)}px`;
     menuEl.style.top = `${Math.round(top)}px`;
     activeEl?.scrollIntoView?.({ block: 'nearest' });

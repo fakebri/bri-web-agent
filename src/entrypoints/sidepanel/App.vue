@@ -19,6 +19,7 @@ import {
   formatTokens,
   usePanelController,
 } from '../../composables/usePanelController';
+import { IS_STORE_BUILD } from '../../core/build-flags';
 
 const {
   snapshot,
@@ -87,9 +88,15 @@ const sideTab = ref<'main' | 'modes'>('main');
           }"
         />
         <span style="font-size: 14px; font-weight: 700">Bri Web Agent</span>
-        <span class="badge badge-muted">MV3</span>
+        <span
+          v-if="snapshot.update.currentVersion && snapshot.update.currentVersion !== '0.0.0'"
+          class="badge badge-muted"
+        >
+          v{{ snapshot.update.currentVersion }}
+        </span>
       </div>
       <a
+        v-if="!IS_STORE_BUILD"
         href="https://gemini.google.com/devmode?hl=en"
         target="_blank"
         style="color: var(--accent); font-size: 11px; text-decoration: none"
@@ -430,6 +437,7 @@ const sideTab = ref<'main' | 'modes'>('main');
 
       <!-- Extension Update Check -->
       <UpdateNotice
+        v-if="!IS_STORE_BUILD"
         :update="snapshot.update"
         variant="card"
         @check="onCheckUpdate"

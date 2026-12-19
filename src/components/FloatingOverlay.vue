@@ -24,6 +24,7 @@ import {
   levelColor,
   usePanelController,
 } from '../composables/usePanelController';
+import { IS_STORE_BUILD } from '../core/build-flags';
 
 const PREFS_KEY = 'gwa_pill_prefs_v1';
 
@@ -1259,7 +1260,7 @@ function closeCard() {
               <span class="ios-switch-thumb" />
             </button>
           </div>
-          <div class="inset-row">
+          <div v-if="!IS_STORE_BUILD" class="inset-row">
             <div class="setting-info">
               <span class="setting-label">开发者模式</span>
               <span class="setting-desc">快捷键 Ctrl+Alt+D</span>
@@ -1276,6 +1277,7 @@ function closeCard() {
         </div>
 
         <UpdateNotice
+          v-if="!IS_STORE_BUILD"
           :update="snapshot.update"
           variant="card"
           style="margin-bottom: 0"

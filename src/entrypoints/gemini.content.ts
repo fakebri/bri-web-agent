@@ -36,6 +36,7 @@ import {
   TabModeOverrides,
 } from '../core/types';
 import { resolveEffectiveTabConfig } from '../core/state-machine';
+import { getSkillLibrary } from '../core/skills';
 import { loadConfig } from '../storage/store';
 
 export default defineContentScript({
@@ -86,18 +87,19 @@ export default defineContentScript({
       }
     });
 
-    const slashMenu = installSlashCommandMenu();
+    const slashMenu = installSlashCommandMenu(() => getSkillLibrary(liveConfig.customSkills));
 
     installGlobalSendInterceptor(() => resolveEffectiveTabConfig(liveConfig, liveTabOverrides), {
       isGoalActive: () => liveGoalActive,
       isSlashMenuOpen: () => slashMenu.isOpen(),
-      onStartGoalCommand: async (goalText, modeOverrides) => {
+      onStartGoalCommand: async (goalText, modeOverrides, skillIds) => {
         const result = await chrome.runtime
           .sendMessage({
             type: 'CONTENT_START_GOAL_COMMAND',
             pathname: location.pathname,
             goalText,
             modeOverrides,
+            skillIds,
           })
           .catch(() => undefined);
         return Boolean(result?.ok || result?.accepted);

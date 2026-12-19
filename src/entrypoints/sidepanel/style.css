@@ -617,6 +617,47 @@ select {
   margin-top: 2px;
 }
 
+.skill-group-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-top: 4px;
+}
+
+.skill-pre {
+  margin: 0;
+  padding: 7px 8px;
+  border-radius: 7px;
+  background: var(--surface-2);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.skill-import-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px;
+  border: 1px dashed var(--hairline);
+  border-radius: 9px;
+  background: var(--surface-2);
+}
+
+.skill-err {
+  font-size: 11px;
+  color: var(--danger);
+}
+
+.skill-warn {
+  font-size: 11px;
+  color: var(--warn);
+}
+
 /* Voice Input Overlay Button inside Textarea */
 .textarea-voice-wrap {
   position: relative;

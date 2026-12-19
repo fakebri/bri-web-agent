@@ -1,6 +1,9 @@
-import type { TabModeOverrides } from './types';
+import { findSkillByName } from './skills';
+import type { Skill, TabModeOverrides } from './types';
 
 export type SlashCommandId = 'plan' | 'multi' | 'verify' | 'goal';
+
+export type SkillLike = Pick<Skill, 'id' | 'name' | 'description' | 'aliases'>;
 
 export interface SlashCommandDef {
   id: SlashCommandId;
@@ -51,43 +54,67 @@ for (const def of SLASH_COMMANDS) {
 
 export interface ParsedSlashCommands {
   commands: SlashCommandId[];
+  skillIds: string[];
   body: string;
   hasCommands: boolean;
 }
 
+const SKILL_PREFIX = '/skill:';
+
 /**
- * Parses one or more recognized leading `/command` tokens at the start of a prompt.
- * Unrecognized `/tokens` (like file paths `/usr/bin`) are left untouched in `body`.
+ * Parses one or more recognized leading `/command` or `/skill:<name>` tokens at the start of a prompt.
+ * Unrecognized `/tokens` (like file paths `/usr/bin` or unknown `/skill:xxx`) are left untouched in `body`.
  */
-export function parseLeadingSlashCommands(rawText: string): ParsedSlashCommands {
+export function parseLeadingSlashCommands(
+  rawText: string,
+  skills: readonly SkillLike[] = []
+): ParsedSlashCommands {
   const trimmed = (rawText || '').trim();
   if (!trimmed.startsWith('/')) {
-    return { commands: [], body: trimmed, hasCommands: false };
+    return { commands: [], skillIds: [], body: trimmed, hasCommands: false };
   }
 
   const commands: SlashCommandId[] = [];
-  const seen = new Set<SlashCommandId>();
+  const seenCommands = new Set<SlashCommandId>();
+  const skillIds: string[] = [];
+  const seenSkills = new Set<string>();
   let rest = trimmed;
 
   while (rest.startsWith('/')) {
-    const match = rest.match(/^(\/[a-zA-Z0-9_-]+)(?:\s+([\s\S]*)|$)/);
+    const match = rest.match(/^(\/\S+)(?:\s+([\s\S]*)|$)/);
     if (!match) break;
-    const token = match[1].toLowerCase();
-    const id = TOKEN_TO_ID.get(token);
+    const rawToken = match[1];
+    const lowerToken = rawToken.toLowerCase();
+
+    if (lowerToken.startsWith(SKILL_PREFIX)) {
+      const skillName = rawToken.slice(SKILL_PREFIX.length);
+      const found = findSkillByName(skills, skillName);
+      if (!found) break;
+      if (!seenSkills.has(found.id)) {
+        seenSkills.add(found.id);
+        skillIds.push(found.id);
+      }
+      rest = (match[2] || '').trimStart();
+      continue;
+    }
+
+    const id = TOKEN_TO_ID.get(lowerToken);
     if (!id) break;
-    if (!seen.has(id)) {
-      seen.add(id);
+    if (!seenCommands.has(id)) {
+      seenCommands.add(id);
       commands.push(id);
     }
     rest = (match[2] || '').trimStart();
   }
 
-  if (commands.length === 0) {
-    return { commands: [], body: trimmed, hasCommands: false };
+  const hasCommands = commands.length > 0 || skillIds.length > 0;
+  if (!hasCommands) {
+    return { commands: [], skillIds: [], body: trimmed, hasCommands: false };
   }
 
   return {
     commands,
+    skillIds,
     body: rest.trim(),
     hasCommands: true,
   };
@@ -107,25 +134,42 @@ export interface SlashAutocompleteMatch {
   /** Leading already-completed commands + space, e.g. `"/plan "` */
   prefix: string;
   items: SlashCommandDef[];
+  skills: SkillLike[];
 }
 
 /**
- * Checks whether the current input text is actively typing a leading slash command
- * (either the first `/...` or a chained `/plan /...`) and returns matching commands.
+ * Checks whether the current input text is actively typing a leading slash command or `/skill:`
+ * (either the first `/...` or a chained `/plan /...`) and returns matching commands and skills.
  */
-export function matchSlashAutocomplete(rawText: string): SlashAutocompleteMatch | null {
+export function matchSlashAutocomplete(
+  rawText: string,
+  skills: readonly SkillLike[] = []
+): SlashAutocompleteMatch | null {
   const text = (rawText || '').replace(/\u200B/g, '');
   if (!text.startsWith('/')) return null;
 
-  // Walk past already-completed recognized commands followed by whitespace
+  // Walk past already-completed recognized commands or `/skill:<name>` followed by whitespace
   const used = new Set<SlashCommandId>();
+  const usedSkills = new Set<string>();
   let rest = text;
   let prefix = '';
 
   while (true) {
-    const completed = rest.match(/^(\/[a-zA-Z0-9_-]+)(\s+)([\s\S]*)$/);
+    const completed = rest.match(/^(\/\S+)(\s+)([\s\S]*)$/);
     if (!completed) break;
-    const id = TOKEN_TO_ID.get(completed[1].toLowerCase());
+    const token = completed[1];
+    const lowerToken = token.toLowerCase();
+
+    if (lowerToken.startsWith(SKILL_PREFIX)) {
+      const found = findSkillByName(skills, token.slice(SKILL_PREFIX.length));
+      if (!found) return null;
+      usedSkills.add(found.id);
+      prefix += completed[1] + completed[2];
+      rest = completed[3];
+      continue;
+    }
+
+    const id = TOKEN_TO_ID.get(lowerToken);
     if (!id) return null; // Unknown leading token like `/usr/bin foo` -> not a slash command
     used.add(id);
     prefix += completed[1] + completed[2];
@@ -142,6 +186,22 @@ export function matchSlashAutocomplete(rawText: string): SlashAutocompleteMatch 
     return def.aliases.some((a) => a.startsWith(query));
   });
 
-  if (items.length === 0) return null;
-  return { query, prefix, items };
+  const matchedSkills = skills.filter((skill) => {
+    if (usedSkills.has(skill.id)) return false;
+    if (SKILL_PREFIX.startsWith(query)) return true;
+    if (query.startsWith(SKILL_PREFIX)) {
+      const sub = query.slice(SKILL_PREFIX.length);
+      if (!sub) return true;
+      if (skill.name.toLowerCase().includes(sub)) return true;
+      if (skill.description.toLowerCase().includes(sub)) return true;
+      return Boolean(skill.aliases?.some((a) => a.toLowerCase().includes(sub)));
+    }
+    const sub = query.slice(1);
+    if (!sub) return false;
+    if (skill.name.toLowerCase().startsWith(sub)) return true;
+    return Boolean(skill.aliases?.some((a) => a.toLowerCase().startsWith(sub)));
+  });
+
+  if (items.length === 0 && matchedSkills.length === 0) return null;
+  return { query, prefix, items, skills: matchedSkills };
 }

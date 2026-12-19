@@ -10,6 +10,7 @@ import {
   type UsageData,
 } from '../core/types';
 import type { PersistedUpdateCache } from '../core/update-check';
+import { sanitizeCustomSkills } from '../core/skills';
 
 const KEY_CONFIG = 'gwa_config_v1';
 const KEY_USAGE_CACHE = 'gwa_usage_cache_v1';
@@ -87,6 +88,10 @@ export async function loadConfig(): Promise<AgentConfig> {
   if (!['allow_once', 'allow_session', 'always_allow'].includes(merged.approvalClickAction)) {
     merged.approvalClickAction = DEFAULT_CONFIG.approvalClickAction;
   }
+  merged.customSkills = sanitizeCustomSkills(merged.customSkills);
+  merged.enabledSkillIds = Array.isArray(merged.enabledSkillIds)
+    ? merged.enabledSkillIds.filter((id): id is string => typeof id === 'string')
+    : [];
 
   if (migrated) {
     try {

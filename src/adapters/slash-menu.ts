@@ -1,5 +1,6 @@
 import {
   matchSlashAutocomplete,
+  type SkillLike,
   type SlashAutocompleteMatch,
   type SlashCommandDef,
 } from '../core/slash-commands';
@@ -22,6 +23,8 @@ const MENU_CSS = `
   z-index: 2147483640;
   min-width: 280px;
   max-width: 380px;
+  max-height: 320px;
+  overflow-y: auto;
   padding: 5px;
   border-radius: 12px;
   background: rgba(24, 25, 28, 0.96);
@@ -46,6 +49,18 @@ const MENU_CSS = `
   padding: 3px 8px 5px;
   font-size: 10.5px;
   color: #9aa0a6;
+}
+.gwa-slash-section {
+  padding: 5px 8px 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #9aa0a6;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  margin-top: 3px;
+}
+.gwa-slash-menu.light .gwa-slash-section {
+  color: #5f6368;
+  border-top-color: rgba(0, 0, 0, 0.08);
 }
 .gwa-slash-item {
   display: flex;
@@ -97,6 +112,8 @@ const MENU_CSS = `
 }
 `;
 
+type MenuEntry = { kind: 'command'; def: SlashCommandDef } | { kind: 'skill'; skill: SkillLike };
+
 function isLightPage(): boolean {
   const cls = `${document.documentElement?.className || ''} ${document.body?.className || ''}`;
   if (cls.includes('dark-theme')) return false;
@@ -104,7 +121,9 @@ function isLightPage(): boolean {
   return window.matchMedia?.('(prefers-color-scheme: light)').matches ?? false;
 }
 
-export function installSlashCommandMenu(): SlashMenuHandle {
+export function installSlashCommandMenu(
+  getSkills: () => readonly SkillLike[] = () => []
+): SlashMenuHandle {
   let host = document.getElementById(HOST_ID);
   if (!host) {
     host = document.createElement('div');
@@ -124,27 +143,68 @@ export function installSlashCommandMenu(): SlashMenuHandle {
   shadow.appendChild(menuEl);
 
   let currentMatch: SlashAutocompleteMatch | null = null;
+  let flatEntries: MenuEntry[] = [];
   let activeIndex = 0;
 
   function close() {
     currentMatch = null;
+    flatEntries = [];
     activeIndex = 0;
     menuEl.style.display = 'none';
   }
 
-  function applyCommand(def: SlashCommandDef) {
+  function applyEntry(entry: MenuEntry) {
     const editor = getEditorElement();
     if (!editor || !currentMatch) {
       close();
       return;
     }
-    const nextText = `${currentMatch.prefix}${def.command} `;
+    const token = entry.kind === 'command' ? entry.def.command : `/skill:${entry.skill.name}`;
+    const nextText = `${currentMatch.prefix}${token} `;
     replaceEditorText(editor, nextText);
     close();
   }
 
+  function createMenuRow(
+    cmdText: string,
+    labelText: string,
+    descText: string,
+    isActive: boolean,
+    entry: MenuEntry
+  ): HTMLButtonElement {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = isActive ? 'gwa-slash-item active' : 'gwa-slash-item';
+
+    const cmdSpan = document.createElement('span');
+    cmdSpan.className = 'gwa-slash-cmd';
+    cmdSpan.textContent = cmdText;
+    btn.appendChild(cmdSpan);
+
+    if (labelText) {
+      const labelSpan = document.createElement('span');
+      labelSpan.className = 'gwa-slash-label';
+      labelSpan.textContent = labelText;
+      btn.appendChild(labelSpan);
+    }
+
+    if (descText) {
+      const descSpan = document.createElement('span');
+      descSpan.className = 'gwa-slash-desc';
+      descSpan.textContent = descText;
+      btn.appendChild(descSpan);
+    }
+
+    btn.addEventListener('mousedown', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      applyEntry(entry);
+    });
+    return btn;
+  }
+
   function render() {
-    if (!currentMatch || currentMatch.items.length === 0) {
+    if (!currentMatch || flatEntries.length === 0) {
       close();
       return;
     }
@@ -155,36 +215,57 @@ export function installSlashCommandMenu(): SlashMenuHandle {
     }
     const rect = editor.getBoundingClientRect();
     menuEl.className = isLightPage() ? 'gwa-slash-menu light' : 'gwa-slash-menu';
-    menuEl.innerHTML = '';
+    menuEl.textContent = '';
 
     const head = document.createElement('div');
     head.className = 'gwa-slash-head';
-    head.innerHTML = '<span>任务模式斜杠命令</span><span>↑↓ 选择 · Tab/Enter 上屏</span>';
+    const headTitle = document.createElement('span');
+    headTitle.textContent = '任务模式斜杠命令';
+    const headHint = document.createElement('span');
+    headHint.textContent = '↑↓ 选择 · Tab/Enter 上屏';
+    head.appendChild(headTitle);
+    head.appendChild(headHint);
     menuEl.appendChild(head);
 
-    currentMatch.items.forEach((def, idx) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = idx === activeIndex ? 'gwa-slash-item active' : 'gwa-slash-item';
-      btn.innerHTML = `
-        <span class="gwa-slash-cmd">${def.command}</span>
-        <span class="gwa-slash-label">${def.label}</span>
-        <span class="gwa-slash-desc">${def.desc}</span>
-      `;
-      btn.addEventListener('mousedown', (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        applyCommand(def);
+    let activeEl: HTMLButtonElement | null = null;
+    let idx = 0;
+
+    for (const def of currentMatch.items) {
+      const isActive = idx === activeIndex;
+      const btn = createMenuRow(def.command, def.label, def.desc, isActive, {
+        kind: 'command',
+        def,
       });
+      if (isActive) activeEl = btn;
       menuEl.appendChild(btn);
-    });
+      idx++;
+    }
+
+    if (currentMatch.skills.length > 0) {
+      const section = document.createElement('div');
+      section.className = 'gwa-slash-section';
+      section.textContent = 'Skill';
+      menuEl.appendChild(section);
+
+      for (const skill of currentMatch.skills) {
+        const isActive = idx === activeIndex;
+        const btn = createMenuRow(`/skill:${skill.name}`, '', skill.description, isActive, {
+          kind: 'skill',
+          skill,
+        });
+        if (isActive) activeEl = btn;
+        menuEl.appendChild(btn);
+        idx++;
+      }
+    }
 
     menuEl.style.display = 'block';
-    const menuH = menuEl.offsetHeight || 160;
+    const menuH = Math.min(menuEl.offsetHeight || 160, 320);
     const top = Math.max(10, rect.top - menuH - 8);
     const left = Math.max(10, Math.min(rect.left, window.innerWidth - 360));
     menuEl.style.left = `${Math.round(left)}px`;
     menuEl.style.top = `${Math.round(top)}px`;
+    activeEl?.scrollIntoView?.({ block: 'nearest' });
   }
 
   function refresh() {
@@ -203,13 +284,17 @@ export function installSlashCommandMenu(): SlashMenuHandle {
       editor instanceof HTMLTextAreaElement || editor instanceof HTMLInputElement
         ? editor.value || ''
         : (editor.innerText || editor.textContent || '').replace(/\u200B/g, '').replace(/\n$/, '');
-    const m = matchSlashAutocomplete(fullRaw || raw);
+    const m = matchSlashAutocomplete(fullRaw || raw, getSkills());
     if (!m) {
       close();
       return;
     }
     currentMatch = m;
-    if (activeIndex >= m.items.length) activeIndex = 0;
+    flatEntries = [
+      ...m.items.map((def): MenuEntry => ({ kind: 'command', def })),
+      ...m.skills.map((skill): MenuEntry => ({ kind: 'skill', skill })),
+    ];
+    if (activeIndex >= flatEntries.length) activeIndex = 0;
     render();
   }
 
@@ -226,7 +311,7 @@ export function installSlashCommandMenu(): SlashMenuHandle {
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if (!currentMatch || currentMatch.items.length === 0) return;
+    if (!currentMatch || flatEntries.length === 0) return;
     const editor = getEditorElement();
     const target = e.target as Node | null;
     if (!editor || !target || (target !== editor && !editor.contains(target))) return;
@@ -234,18 +319,18 @@ export function installSlashCommandMenu(): SlashMenuHandle {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       e.stopPropagation();
-      activeIndex = (activeIndex + 1) % currentMatch.items.length;
+      activeIndex = (activeIndex + 1) % flatEntries.length;
       render();
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       e.stopPropagation();
-      activeIndex = (activeIndex - 1 + currentMatch.items.length) % currentMatch.items.length;
+      activeIndex = (activeIndex - 1 + flatEntries.length) % flatEntries.length;
       render();
     } else if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !e.isComposing)) {
       e.preventDefault();
       e.stopPropagation();
       (e as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation?.();
-      applyCommand(currentMatch.items[activeIndex]);
+      applyEntry(flatEntries[activeIndex]);
     } else if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
@@ -267,7 +352,7 @@ export function installSlashCommandMenu(): SlashMenuHandle {
   document.addEventListener('mousedown', onDocClick, true);
 
   return {
-    isOpen: () => Boolean(currentMatch && currentMatch.items.length > 0),
+    isOpen: () => Boolean(currentMatch && flatEntries.length > 0),
     close,
     destroy: () => {
       close();

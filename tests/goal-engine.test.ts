@@ -12,6 +12,7 @@ import {
   settleTurn,
   shouldRequestHandoff,
 } from '../src/core/engine/goal-engine';
+import { chooseSend, confirmSend } from '../src/core/engine/dispatch';
 
 function cfg(overrides: Partial<AgentConfig> = {}): AgentConfig {
   return { ...DEFAULT_CONFIG, ...overrides };
@@ -311,5 +312,42 @@ describe('goal-engine: context handoff', () => {
 
     assert.match(buildHandoffRequestPrompt(c), /\[HANDOFF_READY\]/);
     assert.match(buildHandoffResumePrompt('摘要内容', c), /摘要内容/);
+  });
+
+  it('dispatch attaches goal skills once, clears steering with suffix, and re-attaches on handoff', () => {
+    const c = cfg({ contextHandoffEnabled: true });
+    const s = session({
+      skillSnapshot: [
+        { id: 'builtin:code-review', name: '代码审查', instructions: '1. 审查 diff' },
+      ],
+      skillsDelivered: false,
+      steeringQueue: '先查接口层',
+    });
+
+    const first = chooseSend(s, c);
+    assert.equal(first.kind, 'steering');
+    assert.match(first.text, /^先查接口层\n\n【已启用 Skill：代码审查】\n1\. 审查 diff$/);
+    assert.ok(first.skillSuffixLen && first.skillSuffixLen > 0);
+
+    confirmSend(s, first);
+    assert.equal(s.steeringQueue, '');
+    assert.equal(s.skillsDelivered, true);
+
+    // Subsequent continue turn does not re-attach skill block
+    const second = chooseSend(s, c);
+    assert.equal(second.kind, 'continue');
+    assert.doesNotMatch(second.text, /【已启用 Skill/);
+    assert.equal(second.skillSuffixLen, undefined);
+
+    // After context handoff resets skillsDelivered, handoff_resume re-attaches skill block
+    s.skillsDelivered = false;
+    s.handoffStage = 'navigating';
+    s.handoffSummary = '已完成 A，剩余 B';
+    const resumed = chooseSend(s, c);
+    assert.equal(resumed.kind, 'handoff_resume');
+    assert.match(resumed.text, /已完成 A，剩余 B/);
+    assert.match(resumed.text, /【已启用 Skill：代码审查】\n1\. 审查 diff$/);
+    confirmSend(s, resumed);
+    assert.equal(s.skillsDelivered, true);
   });
 });

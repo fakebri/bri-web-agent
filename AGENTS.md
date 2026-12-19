@@ -33,7 +33,8 @@ pnpm format && pnpm lint && pnpm typecheck && pnpm test && pnpm build:all
   - `types.ts`: Shared state types, config keys (`GOAL_SCOPED_CONFIG_KEYS`, `TAB_MODE_OVERRIDE_KEYS`), RPC message contracts.
   - `state-machine.ts`: Session lifecycle, `WORKFLOW_PRESETS`, `resolveEffectiveTabConfig`, `resolveSessionConfig`, manual mode directives.
   - `engine/goal-engine.ts`: Pure turn settlement (`settleTurn`, `isTurnFinished`, plan/verify/review gates, handoff, loop detection).
-  - `slash-commands.ts`: Parser and autocomplete matcher for `/plan`, `/multi` (`/team`), `/verify` (`/eval`), `/goal`.
+  - `slash-commands.ts`: Parser and autocomplete matcher for `/plan`, `/multi` (`/team`), `/verify` (`/eval`), `/goal`, and `/skill:<name>`.
+  - `skills.ts`: Built-in Skill presets, local `.md`/`.txt` parsing & export, validation, deduplication, and prompt instruction formatting.
   - `context-telemetry.ts`: SentencePiece-calibrated Gemini token estimator, `hNvQHb` history parser, Task-Mode `processSession` Base64 Protobuf string extractor.
   - `permission-guard.ts`: MCP tool approval whitelist/blacklist and shell command safety rules.
   - `goal-queue.ts`, `serial-queue.ts`, `watchdog.ts`, `report.ts`.
@@ -55,6 +56,7 @@ pnpm format && pnpm lint && pnpm typecheck && pnpm test && pnpm build:all
 
 1. **Config Precedence**: `goalSpec (frozen when Goal starts) > tabOverrides (per-tab Mode panel) > global config`.
    - `waitForSubagents` is strictly **global** (lives in the Multi-Agent card in `ModePanel.vue`, intentionally excluded from `GOAL_SCOPED_CONFIG_KEYS`, `TAB_MODE_OVERRIDE_KEYS`, and `WORKFLOW_PRESETS`).
+   - `enabledSkillIds` is in `TAB_MODE_OVERRIDE_KEYS` (per-tab overridable) and intentionally excluded from `GOAL_SCOPED_CONFIG_KEYS` and `WORKFLOW_PRESETS`; active Goals freeze resolved Skill contents into `session.skillSnapshot`, attach them once via `skillsDelivered`, and reset `skillsDelivered` on context handoff.
 2. **Task-Mode-Only Features**:
    - `@MCP` auto-attach / auto-pick and `/` slash commands (`slash-menu.ts` & send interception) must stay gated on `isInTaskMode()`.
    - Goal start attempts to auto-switch to Task Mode and warns/pauses on non-Task-Mode chats when `taskModeOnly` is enabled.

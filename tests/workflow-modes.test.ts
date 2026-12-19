@@ -54,6 +54,13 @@ test('per-tab mode overrides: resolveSessionConfig respects goalSpec > tabOverri
   });
   assert.equal(effectiveRunning.planFirstMode, true);
   assert.equal(effectiveRunning.verificationGate, true);
+
+  // Idle tab enabledSkillIds overrides global enabledSkillIds
+  const withSkills = resolveSessionConfig(
+    { ...globalCfg, enabledSkillIds: ['builtin:code-review'] },
+    { tabOverrides: { enabledSkillIds: ['builtin:debugging'] }, goalSpec: null }
+  );
+  assert.deepEqual(withSkills.enabledSkillIds, ['builtin:debugging']);
 });
 
 test('buildManualModeDirective: Plan is command-only (forcePlan), Orchestrator and Evaluator auto-trigger', () => {

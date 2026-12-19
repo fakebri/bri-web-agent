@@ -41,7 +41,13 @@ import {
   settleTurn,
 } from '../core/engine/goal-engine';
 import { createSerialQueue, secondsUntil } from '../core/serial-queue';
-import { chooseSend, confirmSend, hasQuotaEvidence } from '../core/engine/dispatch';
+import {
+  attachGoalSkills,
+  chooseSend,
+  confirmSend,
+  hasQuotaEvidence,
+} from '../core/engine/dispatch';
+import { mergeSkillIds, resolveSkills, snapshotSkills } from '../core/skills';
 import { enqueueGoal, moveGoal, removeGoal } from '../core/goal-queue';
 import { createSnapshotHub } from '../background/snapshot-hub';
 import { createUsageService } from '../background/usage-service';
@@ -590,6 +596,8 @@ export default defineBackground(() => {
         session.reportContext = { contextTokens, contextTurns, contextSource, todoProgress };
       }
       session.goalSpec = null;
+      session.skillSnapshot = undefined;
+      session.skillsDelivered = false;
       session.pendingSend = undefined;
       if (session.queueItemId) queueClaims.delete(session.queueItemId);
       session.queueItemId = undefined;
@@ -1202,6 +1210,7 @@ export default defineBackground(() => {
         if (outcome.kind === 'handoff') {
           session.handoffSummary = outcome.summary;
           session.handoffStage = 'navigating';
+          session.skillsDelivered = false;
           const prefixMatch = (session.pathname || '').match(/^(\/u\/\d+)(?:\/|$)/);
           const nextPath = `${prefixMatch ? prefixMatch[1] : ''}/app`;
           session.lockedPath = nextPath;
@@ -1315,7 +1324,8 @@ export default defineBackground(() => {
     overrideGoal?: string,
     queueItemId?: string,
     overrides?: TabSessionState['tabOverrides'],
-    automatic = false
+    automatic = false,
+    extraSkillIds?: string[]
   ) {
     const s = getOrCreateSession(tabId);
     if (isEmergencyStoppable(s.status) || starts.has(tabId)) return false;
@@ -1334,8 +1344,15 @@ export default defineBackground(() => {
       if (queueItemId && goalQueue[0]?.id !== queueItemId) return false;
       s.startPending = false;
       const tabOverrides = { ...s.tabOverrides, ...overrides };
-      const goalSpec = snapshotGoalSpec(resolveEffectiveTabConfig(config, tabOverrides));
+      const effectiveTabCfg = resolveEffectiveTabConfig(config, tabOverrides);
+      const goalSpec = snapshotGoalSpec(effectiveTabCfg);
       if (overrideGoal !== undefined) goalSpec.initialGoal = overrideGoal;
+      const skillSnapshot = snapshotSkills(
+        resolveSkills(
+          mergeSkillIds(effectiveTabCfg.enabledSkillIds, extraSkillIds),
+          config.customSkills
+        )
+      );
       Object.assign(s, createInitialSession(tabId, obs.url, obs.title), {
         pathname,
         lockedPath: pathname,
@@ -1345,6 +1362,8 @@ export default defineBackground(() => {
         verifiedTaskPath: obs.isTaskMode ? pathname : null,
         tabOverrides,
         goalSpec,
+        skillSnapshot,
+        skillsDelivered: false,
         queueItemId,
         entryQueryId: obs.latestQueryId,
         runId: crypto.randomUUID(),
@@ -1374,12 +1393,19 @@ export default defineBackground(() => {
       const takeover =
         !initial && (obs.isGenerating || (c.waitForSubagents && obs.runningSubagentsCount > 0));
       s.status = 'waiting_gen';
+      if (skillSnapshot.length > 0) {
+        pushLog(
+          s,
+          `已为本 Goal 固定 Skill：${skillSnapshot.map((sk) => sk.name).join('、')}`,
+          'info'
+        );
+      }
       if (!takeover)
-        s.pendingSend = {
+        s.pendingSend = attachGoalSkills(s, {
           kind: 'start',
           text: buildStartPrompt(c),
           label: initial ? '发送初始目标' : '接管并发送首轮',
-        };
+        });
       syncTabStateToContent(s);
       broadcastSnapshot(true, true);
       if (!obs.isTaskMode) {
@@ -1976,7 +2002,9 @@ export default defineBackground(() => {
             msg.pathname,
             msg.goalText,
             undefined,
-            msg.modeOverrides
+            msg.modeOverrides,
+            false,
+            msg.skillIds
           );
           sendResponse({ ok, accepted: priorRun !== sessions.get(tabId)?.runId });
           return;

@@ -623,3 +623,52 @@ test('approval: auto_all bypasses blacklist and plan-phase manual override', asy
   assert.equal(click.allowAction, 'always_allow');
   assert.equal((await h.read()).pendingApproval, null);
 });
+
+test('skills: Goal freezes skillSnapshot at start and ignores later config edits', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1700000000000 });
+  const h = await harness({
+    config: { enabledSkillIds: ['builtin:code-review'] },
+  });
+  await h.rpc(start);
+  assert.equal(h.sent().length, 1);
+  assert.match(h.sent()[0].text, /【已启用 Skill：代码审查】/);
+  assert.deepEqual(
+    (await h.read()).skillSnapshot?.map((s) => s.id),
+    ['builtin:code-review']
+  );
+
+  // Editing global skills/selection while Goal is running does not mutate frozen snapshot
+  await h.rpc({
+    type: 'PANEL_UPDATE_CONFIG',
+    patch: { enabledSkillIds: ['builtin:debugging'], customSkills: [] },
+  });
+  assert.deepEqual(
+    (await h.read()).skillSnapshot?.map((s) => s.id),
+    ['builtin:code-review']
+  );
+});
+
+test('skills: /goal with /skill: attaches temporary skill without writing tabOverrides and clears on stop', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1700000000000 });
+  const h = await harness();
+  const res = await new Promise<any>((resolve) =>
+    h.chrome.runtime.onMessage.fire(
+      {
+        type: 'CONTENT_START_GOAL_COMMAND',
+        pathname,
+        goalText: '排查登录超时',
+        skillIds: ['builtin:debugging'],
+      },
+      { tab: { id: 1 } },
+      resolve
+    )
+  );
+  assert.equal(res.ok, true);
+  assert.equal(h.sent().length, 1);
+  assert.match(h.sent()[0].text, /排查登录超时/);
+  assert.match(h.sent()[0].text, /【已启用 Skill：故障排查】/);
+  assert.equal((await h.read()).tabOverrides?.enabledSkillIds, undefined);
+
+  await h.rpc({ type: 'PANEL_STOP_GOAL', tabId: 1 });
+  assert.equal((await h.read()).skillSnapshot, undefined);
+});

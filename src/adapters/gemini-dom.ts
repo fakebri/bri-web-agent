@@ -12,6 +12,12 @@ import {
   getNormalizedMcpList,
 } from '../core/state-machine';
 import { parseLeadingSlashCommands, slashCommandsToOverrides } from '../core/slash-commands';
+import {
+  buildSkillInstructionBlock,
+  getSkillLibrary,
+  mergeSkillIds,
+  resolveSkills,
+} from '../core/skills';
 import { estimateGeminiTokens } from '../core/context-telemetry';
 
 export function isVisible(node: Element | null): node is HTMLElement {
@@ -995,7 +1001,11 @@ async function augmentAndReplaySend(
 export interface SendInterceptorOptions {
   isGoalActive?: () => boolean;
   isSlashMenuOpen?: () => boolean;
-  onStartGoalCommand?: (goalText: string, modeOverrides?: TabModeOverrides) => Promise<boolean>;
+  onStartGoalCommand?: (
+    goalText: string,
+    modeOverrides?: TabModeOverrides,
+    skillIds?: string[]
+  ) => Promise<boolean>;
 }
 
 export function installGlobalSendInterceptor(
@@ -1017,8 +1027,8 @@ export function installGlobalSendInterceptor(
 
     const inTaskMode = isInTaskMode();
     const parsedSlash = inTaskMode
-      ? parseLeadingSlashCommands(rawText)
-      : { commands: [], body: rawText, hasCommands: false };
+      ? parseLeadingSlashCommands(rawText, getSkillLibrary(cfg.customSkills))
+      : { commands: [], skillIds: [], body: rawText, hasCommands: false };
 
     // /goal command in Task Mode: clear editor and launch Goal directly
     if (inTaskMode && parsedSlash.commands.includes('goal')) {
@@ -1027,12 +1037,14 @@ export function installGlobalSendInterceptor(
       (e as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation?.();
       if (opts?.isGoalActive?.() || !opts?.onStartGoalCommand) return;
       const modeOverrides = slashCommandsToOverrides(parsedSlash.commands);
+      const skillIds = parsedSlash.skillIds.length > 0 ? parsedSlash.skillIds : undefined;
       const path = location.pathname;
       replaceEditorText(editor, '');
       void opts
         .onStartGoalCommand(
           parsedSlash.body,
-          Object.keys(modeOverrides).length > 0 ? modeOverrides : undefined
+          Object.keys(modeOverrides).length > 0 ? modeOverrides : undefined,
+          skillIds
         )
         .then((accepted) => {
           if (
@@ -1075,8 +1087,18 @@ export function installGlobalSendInterceptor(
           )
         : '';
 
+    const skillBlock =
+      inTaskMode && !opts?.isGoalActive?.() && !effectiveText.includes('【已启用 Skill')
+        ? buildSkillInstructionBlock(
+            resolveSkills(
+              mergeSkillIds(effectiveCfg.enabledSkillIds, parsedSlash.skillIds),
+              effectiveCfg.customSkills
+            )
+          )
+        : '';
+
     const docsHint = getFirstTurnProjectDocsHint(effectiveCfg, effectiveText);
-    const extraSuffix = [manualModeHint, docsHint].filter(Boolean).join('\n\n');
+    const extraSuffix = [skillBlock, manualModeHint, docsHint].filter(Boolean).join('\n\n');
     if (missingMcps.length === 0 && !extraSuffix && !parsedSlash.hasCommands) return;
 
     e.preventDefault();

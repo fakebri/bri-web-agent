@@ -73,6 +73,21 @@ export const DEFAULT_SUBAGENT_TEMPLATES: SubagentTemplate[] = [
   },
 ];
 
+export interface Skill {
+  id: string;
+  name: string;
+  description: string;
+  instructions: string;
+  builtin?: boolean;
+  aliases?: string[];
+}
+
+export interface SkillSnapshot {
+  id: string;
+  name: string;
+  instructions: string;
+}
+
 export interface AgentConfig {
   configSchemaVersion?: number;
   taskModeOnly: boolean;
@@ -101,6 +116,8 @@ export interface AgentConfig {
   orchestratorPinnedRule: PinnedAgentRule;
   orchestratorPinnedIds: string[];
   subagentTemplates: SubagentTemplate[];
+  customSkills: Skill[];
+  enabledSkillIds: string[];
   stepEveryNRounds: number; // 0 = disabled
   desktopNotify: boolean;
 
@@ -185,6 +202,7 @@ export const TAB_MODE_OVERRIDE_KEYS = [
   'orchestratorPinnedIds',
   'verificationGate',
   'requireHumanReviewOnDone',
+  'enabledSkillIds',
 ] as const satisfies readonly (keyof AgentConfig)[];
 
 export type TabModeOverrideKey = (typeof TAB_MODE_OVERRIDE_KEYS)[number];
@@ -255,6 +273,8 @@ export interface PendingSend {
   label: string;
   // Once dispatched, absence of an acknowledgement must never trigger an automatic resend.
   dispatched?: boolean;
+  /** Length of the appended Skill instruction suffix (including leading `\n\n`), if any. */
+  skillSuffixLen?: number;
 }
 
 export interface TabSessionState {
@@ -306,6 +326,8 @@ export interface TabSessionState {
   sessionAllowList: string[]; // Session allow rules (tool name, or shell:<tool>::<command> for shell tools)
   tabOverrides?: TabModeOverrides; // Per-tab mode overrides (Plan / Orchestrator / Evaluator)
   goalSpec?: GoalSpec | null; // Goal-scoped config frozen at Goal start
+  skillSnapshot?: SkillSnapshot[]; // Frozen Skill contents for an active Goal
+  skillsDelivered?: boolean; // Whether skillSnapshot has been attached to a sent turn in current chat
   extraRounds?: number; // Extra rounds granted to this Goal (e.g. after review rejection)
   handoffStage?: 'requested' | 'navigating' | null;
   handoffSummary?: string;
@@ -439,6 +461,7 @@ export type ContentToBgMessage =
       pathname: string;
       goalText: string;
       modeOverrides?: TabModeOverrides;
+      skillIds?: string[];
     };
 
 export type BgToContentCommand =
@@ -573,6 +596,8 @@ export const DEFAULT_CONFIG: AgentConfig = {
   orchestratorPinnedRule: 'restrict',
   orchestratorPinnedIds: ['researcher', 'coder', 'tester'],
   subagentTemplates: DEFAULT_SUBAGENT_TEMPLATES.map((t) => ({ ...t })),
+  customSkills: [],
+  enabledSkillIds: [],
   stepEveryNRounds: 0,
   desktopNotify: true,
 

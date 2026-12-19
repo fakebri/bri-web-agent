@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import VoiceMicButton from './VoiceMicButton.vue';
+import SkillCard from './SkillCard.vue';
+import { resolveEffectiveTabConfig } from '../core/state-machine';
 import {
   DEFAULT_SUBAGENT_TEMPLATES,
   TAB_MODE_OVERRIDE_KEYS,
@@ -41,6 +43,12 @@ const orchModeLabel = computed(() => {
 const displayConfig = computed<AgentConfig>(() =>
   props.hasTab ? props.effectiveConfig : props.globalConfig
 );
+const tabConfig = computed<AgentConfig>(() =>
+  resolveEffectiveTabConfig(props.globalConfig, props.tabOverrides)
+);
+const selectedSkillIds = computed<string[]>(() =>
+  props.hasTab ? tabConfig.value.enabledSkillIds || [] : props.globalConfig.enabledSkillIds || []
+);
 const overrideKeys = computed<Set<string>>(() => new Set(Object.keys(props.tabOverrides || {})));
 const overrideCount = computed<number>(() => overrideKeys.value.size);
 
@@ -59,7 +67,8 @@ function setModeField<K extends TabModeOverrideKey>(key: K, value: AgentConfig[K
 function saveAsGlobalDefault() {
   const patch: Partial<AgentConfig> = {};
   for (const key of TAB_MODE_OVERRIDE_KEYS) {
-    const val = displayConfig.value[key];
+    const val =
+      key === 'enabledSkillIds' ? tabConfig.value.enabledSkillIds : displayConfig.value[key];
     (patch as Record<string, unknown>)[key] = Array.isArray(val) ? [...val] : val;
   }
   emit('updateGlobal', patch);
@@ -150,6 +159,21 @@ function resetDefaultTemplates() {
   emit('updateGlobal', { subagentTemplates: defaults });
   setModeField('orchestratorPinnedIds', ['researcher', 'coder', 'tester']);
   editingTplId.value = null;
+}
+
+function toggleSkill(id: string) {
+  const cur = new Set(selectedSkillIds.value);
+  if (cur.has(id)) cur.delete(id);
+  else cur.add(id);
+  setModeField('enabledSkillIds', Array.from(cur));
+}
+
+function onSkillRemoved(id: string) {
+  if (props.hasTab && props.tabOverrides?.enabledSkillIds?.includes(id)) {
+    emit('updateTab', {
+      enabledSkillIds: props.tabOverrides.enabledSkillIds.filter((sid) => sid !== id),
+    });
+  }
 }
 </script>
 
@@ -535,4 +559,14 @@ function resetDefaultTemplates() {
       </button>
     </div>
   </div>
+
+  <!-- 4. Skill Library -->
+  <SkillCard
+    :global-config="globalConfig"
+    :selected-ids="selectedSkillIds"
+    :overridden="isOverridden('enabledSkillIds')"
+    @toggle="toggleSkill"
+    @update-global="(patch) => emit('updateGlobal', patch)"
+    @removed="onSkillRemoved"
+  />
 </template>

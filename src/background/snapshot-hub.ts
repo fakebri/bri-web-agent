@@ -1,9 +1,12 @@
 import type {
   AgentConfig,
   FullSnapshot,
+  ModelLockPref,
+  ModelOption,
   QueuedGoal,
   TabSessionState,
   ThinkingPref,
+  UpdateState,
   UsageState,
 } from '../core/types';
 
@@ -23,7 +26,10 @@ export interface HubGlobals {
   activeTabId: number | null;
   config: AgentConfig;
   usage: UsageState;
+  update: UpdateState;
   thinking: ThinkingPref | null;
+  modelLock: ModelLockPref | null;
+  availableModels: ModelOption[];
   availableMcps: string[];
   goalQueue: QueuedGoal[];
   queueAutoRun: boolean;

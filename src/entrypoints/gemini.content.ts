@@ -124,10 +124,19 @@ export default defineContentScript({
     }
     connectPort();
 
-    // 1. Thinking level guard (with bridge from MAIN world)
-    const thinkingGuard = installThinkingLevelGuard((pref) => {
-      sendToBg({ type: 'CONTENT_THINKING_UPDATE', pref });
+    // 1. Thinking level & per-mode model lock guard (with bridge from MAIN world)
+    const thinkingGuard = installThinkingLevelGuard({
+      onPrefChanged: (pref) => {
+        sendToBg({ type: 'CONTENT_THINKING_UPDATE', pref });
+      },
+      onModelLockChanged: (pref) => {
+        sendToBg({ type: 'CONTENT_MODEL_LOCK_UPDATE', pref });
+      },
+      onModelsChanged: (models) => {
+        sendToBg({ type: 'CONTENT_MODEL_CATALOG_UPDATE', models });
+      },
     });
+    window.postMessage({ source: 'GWA_ISOLATED_BRIDGE', kind: 'REQUEST_MODELS' }, location.origin);
 
     const pendingUsageRequests = new Map<
       string,
@@ -199,6 +208,8 @@ export default defineContentScript({
       }
       if (data.kind === 'HEADER_THINKING_LEVEL' && typeof data.payload === 'number') {
         thinkingGuard.notifyHeaderLevel(data.payload);
+      } else if (data.kind === 'MODEL_CATALOG' && Array.isArray(data.payload)) {
+        thinkingGuard.updateModelCatalog(data.payload);
       } else if (data.kind === 'WIZ_PREFIX' && typeof data.payload === 'string') {
         sendToBg({ type: 'CONTENT_REPORT_WIZ_PREFIX', prefix: data.payload });
       } else if (data.kind === 'FETCH_USAGE_RESULT' && data.payload?.requestId) {
@@ -352,6 +363,14 @@ export default defineContentScript({
           }
         }, 400);
         return true; // async
+      }
+
+      if (msg.type === 'CMD_DISCOVER_MODELS') {
+        thinkingGuard
+          .discoverModels()
+          .then((models) => sendResponse({ ok: models.length > 0, models }))
+          .catch(() => sendResponse({ ok: false, models: [] }));
+        return true;
       }
 
       if (msg.type === 'CMD_DISCOVER_MCPS') {

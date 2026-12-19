@@ -49,6 +49,13 @@ async function acquireXsrfToken(prefix: string, forceRefresh: boolean): Promise<
   return token;
 }
 
+const USAGE_QUERY_SIG_RE = /id:[`"']([^`"']+)[`"'][\s\S]{0,120}?name:[`"']UsagePageQuery[`"']/;
+
+export function extractUsageQuerySignature(jsSource: string): string | null {
+  const match = (jsSource || '').match(USAGE_QUERY_SIG_RE);
+  return match?.[1] || null;
+}
+
 export async function discoverLatestQuerySignature(): Promise<string | null> {
   try {
     const htmlRes = await fetchWithTimeout('https://gemini.google.com/usage', {
@@ -56,25 +63,29 @@ export async function discoverLatestQuerySignature(): Promise<string | null> {
     });
     if (!htmlRes.ok) return null;
     const html = await htmlRes.text();
-    const usageJsMatch = html.match(
-      /https:\/\/www\.gstatic\.com\/[^"'\s]+?\/usage-[A-Za-z0-9_-]+\.js/
+    const entryUrls = Array.from(
+      new Set([
+        ...(html.match(
+          /https:\/\/www\.gstatic\.com\/bg3\/boq-bard-web\/islands\/assets\/UsagePageSurface-[A-Za-z0-9_-]+\.js/g
+        ) || []),
+        ...(html.match(/https:\/\/www\.gstatic\.com\/[^"'\s]+?\/usage-[A-Za-z0-9_-]+\.js/g) || []),
+      ])
     );
-    if (!usageJsMatch) return null;
-    const usageJsUrl = usageJsMatch[0];
-    const baseDir = usageJsUrl.slice(0, usageJsUrl.lastIndexOf('/') + 1);
-    const usageJsRes = await fetchWithTimeout(usageJsUrl);
-    if (!usageJsRes.ok) return null;
-    const usageJs = await usageJsRes.text();
-    const sharedMatches = Array.from(usageJs.matchAll(/\.\/(shared-[A-Za-z0-9_-]+\.js)/g))
-      .map((m) => m[1])
-      .slice(0, 8);
-    for (const file of sharedMatches) {
-      const chunkRes = await fetchWithTimeout(baseDir + file);
-      if (!chunkRes.ok) continue;
-      const txt = await chunkRes.text();
-      const sigMatch = txt.match(/id:[`"']([^`"']+)[`"'][^}]*name:[`"']UsagePageQuery[`"']/);
-      if (sigMatch && sigMatch[1]) {
-        return sigMatch[1];
+    for (const usageJsUrl of entryUrls) {
+      const baseDir = usageJsUrl.slice(0, usageJsUrl.lastIndexOf('/') + 1);
+      const usageJsRes = await fetchWithTimeout(usageJsUrl);
+      if (!usageJsRes.ok) continue;
+      const usageJs = await usageJsRes.text();
+      const direct = extractUsageQuerySignature(usageJs);
+      if (direct) return direct;
+      const sharedFiles = Array.from(
+        new Set(Array.from(usageJs.matchAll(/\.\/(shared-[A-Za-z0-9_-]+\.js)/g)).map((m) => m[1]))
+      ).slice(0, 20);
+      for (const file of sharedFiles) {
+        const chunkRes = await fetchWithTimeout(baseDir + file);
+        if (!chunkRes.ok) continue;
+        const found = extractUsageQuerySignature(await chunkRes.text());
+        if (found) return found;
       }
     }
   } catch {}

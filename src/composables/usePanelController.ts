@@ -9,16 +9,25 @@ import {
   type TabSessionState,
   type WorkflowPresetId,
 } from '../core/types';
-import { resolveSessionConfig, WORKFLOW_PRESETS } from '../core/state-machine';
+import {
+  formatUsageTierLabel,
+  resolveSessionConfig,
+  WORKFLOW_PRESETS,
+} from '../core/state-machine';
+import { createInitialUpdateState, shouldShowUpdateBanner } from '../core/update-check';
 import { shouldShowGoalQueue } from '../core/goal-queue';
+import { setBothModelLocks, updateModelLockPref } from '../core/model-lock';
 import { buildGoalReportMarkdown, buildReportFilename } from '../core/report';
 import type { SnapshotPatch } from '../background/snapshot-hub';
 
 export const TIER_MAP: Record<string, string> = {
   TIER_NEON: 'ULTRA',
   TIER_ULTRA: 'ULTRA',
+  TIER2: 'ULTRA',
   TIER_PRO: 'PRO',
+  TIER1: 'PRO',
   TIER_PLUS: 'PLUS',
+  TIER_HELIUM: 'PLUS',
   TIER_FREE: 'FREE',
 };
 
@@ -119,7 +128,18 @@ export function usePanelController(options?: UsePanelControllerOptions) {
     activeTabId: null,
     config: { ...DEFAULT_CONFIG },
     usage: { loading: false, error: null, data: null, intervalMs: 180_000 },
+    update: createInitialUpdateState(
+      (() => {
+        try {
+          return chrome.runtime?.getManifest?.()?.version || '0.0.0';
+        } catch {
+          return '0.0.0';
+        }
+      })()
+    ),
     thinking: null,
+    modelLock: null,
+    availableModels: [],
     availableMcps: [],
     goalQueue: [],
     queueAutoRun: false,
@@ -144,6 +164,7 @@ export function usePanelController(options?: UsePanelControllerOptions) {
   const manualTabId = ref<number | null>(null);
   const discoveringMcps = ref(false);
   const discoverMcpError = ref<string | null>(null);
+  const discoveringModels = ref(false);
 
   let port: chrome.runtime.Port | null = null;
   let reconnectTimer: number | null = null;
@@ -195,7 +216,10 @@ export function usePanelController(options?: UsePanelControllerOptions) {
     if (g) {
       if ('activeTabId' in g) next.activeTabId = g.activeTabId ?? null;
       if (g.usage) next.usage = g.usage;
+      if (g.update) next.update = g.update;
       if ('thinking' in g) next.thinking = g.thinking ?? null;
+      if ('modelLock' in g) next.modelLock = g.modelLock ?? null;
+      if (g.availableModels) next.availableModels = g.availableModels;
       if (g.availableMcps) next.availableMcps = g.availableMcps;
       if (g.goalQueue) next.goalQueue = g.goalQueue;
       if ('queueAutoRun' in g) next.queueAutoRun = Boolean(g.queueAutoRun);
@@ -435,10 +459,7 @@ export function usePanelController(options?: UsePanelControllerOptions) {
         .length
   );
 
-  const tierLabel = computed<string>(() => {
-    const t = snapshot.value.usage.data?.subscriptionTier || '';
-    return TIER_MAP[t] || t || '';
-  });
+  const tierLabel = computed<string>(() => formatUsageTierLabel(snapshot.value.usage.data));
 
   // Running Goals use their own frozen config; fall back to global config for idle tabs.
   const effectiveConfig = computed<AgentConfig>(() =>
@@ -528,6 +549,48 @@ export function usePanelController(options?: UsePanelControllerOptions) {
     void sendBg({ type: 'PANEL_SET_THINKING', pref });
   }
 
+  function onSetModelLock(mode: 'chat' | 'task' | 'both', modelId: string | null) {
+    const cleanId = modelId && modelId.trim() ? modelId.trim() : null;
+    const label = cleanId
+      ? snapshot.value.availableModels.find((m) => m.id === cleanId)?.label
+      : undefined;
+    const pref =
+      mode === 'both'
+        ? setBothModelLocks(cleanId, label)
+        : updateModelLockPref(snapshot.value.modelLock, mode, cleanId, label);
+    snapshot.value.modelLock = pref;
+    void sendBg({ type: 'PANEL_SET_MODEL_LOCK', pref });
+  }
+
+  async function onDiscoverModels() {
+    discoveringModels.value = true;
+    try {
+      const res = await sendBg<{ ok?: boolean; models?: { id: string; label: string }[] }>({
+        type: 'PANEL_DISCOVER_MODELS',
+        tabId: selectedTabId.value ?? undefined,
+      });
+      if (res?.ok && Array.isArray(res.models)) {
+        snapshot.value.availableModels = res.models;
+      }
+    } finally {
+      discoveringModels.value = false;
+    }
+  }
+
+  const showUpdateBanner = computed(() => shouldShowUpdateBanner(snapshot.value.update));
+
+  function onCheckUpdate() {
+    void sendBg({ type: 'PANEL_CHECK_UPDATE' });
+  }
+
+  function onDismissUpdate() {
+    const version = snapshot.value.update.latestVersion;
+    if (version) {
+      snapshot.value.update = { ...snapshot.value.update, dismissedVersion: version };
+    }
+    void sendBg({ type: 'PANEL_DISMISS_UPDATE', version: version || undefined });
+  }
+
   async function onDiscoverMcps() {
     discoveringMcps.value = true;
     discoverMcpError.value = null;
@@ -594,6 +657,7 @@ export function usePanelController(options?: UsePanelControllerOptions) {
     selectTab,
     discoveringMcps,
     discoverMcpError,
+    discoveringModels,
     healthReport,
     healthRunning,
     healthError,
@@ -606,6 +670,9 @@ export function usePanelController(options?: UsePanelControllerOptions) {
     showGoalQueue,
     anyApprovalCount,
     anyReviewCount,
+    showUpdateBanner,
+    onCheckUpdate,
+    onDismissUpdate,
     tierLabel,
     effectiveConfig,
     tabOverrideCount,
@@ -618,6 +685,8 @@ export function usePanelController(options?: UsePanelControllerOptions) {
     onResetTabOverrides,
     onApplyWorkflowPreset,
     onSetThinking,
+    onSetModelLock,
+    onDiscoverModels,
     onDiscoverMcps,
   };
 }

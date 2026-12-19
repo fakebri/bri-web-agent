@@ -5,6 +5,8 @@ import {
   parseHistoryTelemetry,
   parseLengthPrefixedFrames,
 } from '../core/context-telemetry';
+import { parseModelCatalogFromOtAQ7b } from '../core/model-lock';
+import type { ModelOption } from '../core/types';
 
 /**
  * 运行在页面主世界 (world: 'MAIN', runAt: 'document_start')。
@@ -161,6 +163,8 @@ export default defineContentScript({
       return modified;
     }
 
+    let latestModelCatalog: ModelOption[] = [];
+
     function patchWrbChunkArray(arr: any): boolean {
       if (!Array.isArray(arr)) return false;
       let changed = false;
@@ -169,6 +173,11 @@ export default defineContentScript({
         if (item[0] === 'wrb.fr' && item[1] === 'otAQ7b' && typeof item[2] === 'string') {
           try {
             const inner = JSON.parse(item[2]);
+            const catalog = parseModelCatalogFromOtAQ7b(inner);
+            if (catalog.length > 0) {
+              latestModelCatalog = catalog;
+              postToIsolated('MODEL_CATALOG', catalog);
+            }
             if (Array.isArray(inner) && inner[24]) {
               if (patchYhbArray(inner[24])) {
                 item[2] = JSON.stringify(inner);
@@ -870,6 +879,15 @@ export default defineContentScript({
       if (data && data.source === 'GWA_ISOLATED_BRIDGE' && data.kind === 'PING') {
         // Health check: proves the MAIN-world hooks are installed and alive
         postToIsolated('PONG', { at: Date.now() });
+        if (latestModelCatalog.length > 0) {
+          postToIsolated('MODEL_CATALOG', latestModelCatalog);
+        }
+        return;
+      }
+      if (data && data.source === 'GWA_ISOLATED_BRIDGE' && data.kind === 'REQUEST_MODELS') {
+        if (latestModelCatalog.length > 0) {
+          postToIsolated('MODEL_CATALOG', latestModelCatalog);
+        }
         return;
       }
       if (!data || data.source !== 'GWA_ISOLATED_BRIDGE' || data.kind !== 'FETCH_USAGE') return;

@@ -9,6 +9,9 @@ import WorkflowBar from './WorkflowBar.vue';
 import LogViewer from './LogViewer.vue';
 import TodoChecklist from './TodoChecklist.vue';
 import HealthCheckCard from './HealthCheckCard.vue';
+import UpdateNotice from './UpdateNotice.vue';
+import PanelFooter from './PanelFooter.vue';
+import ModelLockRows from './ModelLockRows.vue';
 import GoalQueueCard from './GoalQueueCard.vue';
 import {
   INTERVAL_OPTIONS,
@@ -30,6 +33,7 @@ const {
   selectTab,
   discoveringMcps,
   discoverMcpError,
+  discoveringModels,
   sessionList,
   selectedTabId,
   currentSession,
@@ -37,6 +41,9 @@ const {
   showGoalQueue,
   anyApprovalCount,
   anyReviewCount,
+  showUpdateBanner,
+  onCheckUpdate,
+  onDismissUpdate,
   tierLabel,
   effectiveConfig,
   tabOverrideCount,
@@ -49,6 +56,8 @@ const {
   onResetTabOverrides,
   onApplyWorkflowPreset,
   onSetThinking,
+  onSetModelLock,
+  onDiscoverModels,
   onDiscoverMcps,
   healthReport,
   healthRunning,
@@ -254,6 +263,24 @@ const rootStyle = computed(() => {
 
 const fiveHourly = computed(() => snapshot.value.usage.data?.fiveHourly || null);
 const weekly = computed(() => snapshot.value.usage.data?.weekly || null);
+const modelBadges = computed(() => {
+  const lock = snapshot.value.modelLock;
+  if (!lock) return [];
+  const labelOf = (id: string | null, fallback?: string) => {
+    if (!id) return '';
+    return snapshot.value.availableModels.find((m) => m.id === id)?.label || fallback || id;
+  };
+  const chatLabel = labelOf(lock.chatModelId, lock.chatModelLabel);
+  const taskLabel = labelOf(lock.taskModelId, lock.taskModelLabel);
+  if (lock.chatModelId && lock.chatModelId === lock.taskModelId && chatLabel) {
+    return [{ text: chatLabel, title: `对话与任务模式均锁定 ${chatLabel}` }];
+  }
+  const out: { text: string; title: string }[] = [];
+  if (chatLabel) out.push({ text: `对 ${chatLabel}`, title: `对话模式锁定 ${chatLabel}` });
+  if (taskLabel) out.push({ text: `任 ${taskLabel}`, title: `任务模式锁定 ${taskLabel}` });
+  return out;
+});
+
 const r5 = computed(() =>
   typeof fiveHourly.value?.percentageUsed === 'number' ? fiveHourly.value.percentageUsed : null
 );
@@ -656,8 +683,6 @@ function closeCard() {
       <div class="gum-card-head">
         <div class="gum-card-title-wrap">
           <span class="gum-card-title">Bri-Web-Agent</span>
-          <span v-if="tierLabel" class="gum-tier-badge">{{ tierLabel }}</span>
-          <span v-if="snapshot.thinking" class="gum-tier-badge">{{ snapshot.thinking.label }}</span>
         </div>
         <div class="gum-footer-group">
           <button
@@ -731,6 +756,10 @@ function closeCard() {
         >
           工具<span v-if="anyApprovalCount > 0" style="color: var(--danger); margin-left: 3px"
             >●</span
+          ><span
+            v-else-if="showUpdateBanner"
+            style="color: var(--accent); margin-left: 2px; font-size: 10px"
+            >●</span
           >
         </button>
         <button
@@ -742,6 +771,14 @@ function closeCard() {
           标签 ({{ sessionList.length }})
         </button>
       </div>
+
+      <UpdateNotice
+        v-if="showUpdateBanner"
+        :update="snapshot.update"
+        variant="banner"
+        @check="onCheckUpdate"
+        @dismiss="onDismissUpdate"
+      />
 
       <!-- Tab 1: Pure Usage Monitor -->
       <template v-if="activeView === 'usage'">
@@ -1195,10 +1232,17 @@ function closeCard() {
               不锁
             </button>
           </div>
+          <ModelLockRows
+            :model-lock="snapshot.modelLock"
+            :available-models="snapshot.availableModels"
+            :discovering="discoveringModels"
+            @set-lock="onSetModelLock"
+            @discover="onDiscoverModels"
+          />
         </div>
 
         <div class="group-label">页面增强</div>
-        <div class="card card-list" style="margin-bottom: 0">
+        <div class="card card-list">
           <div class="inset-row">
             <div class="setting-info">
               <span class="setting-label">长对话防卡顿</span>
@@ -1230,6 +1274,14 @@ function closeCard() {
             </a>
           </div>
         </div>
+
+        <UpdateNotice
+          :update="snapshot.update"
+          variant="card"
+          style="margin-bottom: 0"
+          @check="onCheckUpdate"
+          @dismiss="onDismissUpdate"
+        />
       </template>
 
       <!-- Tab 5: Multi-Tab Overview & Switcher -->
@@ -1245,6 +1297,12 @@ function closeCard() {
           当前没有已连接的 Gemini 标签页
         </div>
       </template>
+
+      <PanelFooter
+        :tier-label="tierLabel"
+        :model-badges="modelBadges"
+        :thinking-label="snapshot.thinking?.label"
+      />
     </div>
   </div>
 </template>

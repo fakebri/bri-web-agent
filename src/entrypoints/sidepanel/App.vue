@@ -10,6 +10,9 @@ import WorkflowBar from '../../components/WorkflowBar.vue';
 import LogViewer from '../../components/LogViewer.vue';
 import TodoChecklist from '../../components/TodoChecklist.vue';
 import HealthCheckCard from '../../components/HealthCheckCard.vue';
+import UpdateNotice from '../../components/UpdateNotice.vue';
+import PanelFooter from '../../components/PanelFooter.vue';
+import ModelLockRows from '../../components/ModelLockRows.vue';
 import GoalQueueCard from '../../components/GoalQueueCard.vue';
 import {
   THINKING_OPTIONS,
@@ -23,10 +26,14 @@ const {
   selectTab,
   discoveringMcps,
   discoverMcpError,
+  discoveringModels,
   selectedTabId,
   currentSession,
   isActiveSession,
   showGoalQueue,
+  showUpdateBanner,
+  onCheckUpdate,
+  onDismissUpdate,
   effectiveConfig,
   tabOverrideCount,
   maxRoundsText,
@@ -38,6 +45,8 @@ const {
   onResetTabOverrides,
   onApplyWorkflowPreset,
   onSetThinking,
+  onSetModelLock,
+  onDiscoverModels,
   onDiscoverMcps,
   healthReport,
   healthRunning,
@@ -90,6 +99,14 @@ const sideTab = ref<'main' | 'modes'>('main');
     </div>
 
     <!-- Side Panel View Switcher -->
+    <UpdateNotice
+      v-if="showUpdateBanner"
+      :update="snapshot.update"
+      variant="banner"
+      @check="onCheckUpdate"
+      @dismiss="onDismissUpdate"
+    />
+
     <div class="segmented" style="margin-bottom: 10px" role="tablist">
       <button
         type="button"
@@ -160,6 +177,13 @@ const sideTab = ref<'main' | 'modes'>('main');
             不锁
           </button>
         </div>
+        <ModelLockRows
+          :model-lock="snapshot.modelLock"
+          :available-models="snapshot.availableModels"
+          :discovering="discoveringModels"
+          @set-lock="onSetModelLock"
+          @discover="onDiscoverModels"
+        />
         <div class="setting-row setting-row-divider">
           <div class="setting-info">
             <span class="setting-label">长对话防卡顿</span>
@@ -403,6 +427,16 @@ const sideTab = ref<'main' | 'modes'>('main');
         :error="healthError"
         @run="onRunHealthCheck"
       />
+
+      <!-- Extension Update Check -->
+      <UpdateNotice
+        :update="snapshot.update"
+        variant="card"
+        @check="onCheckUpdate"
+        @dismiss="onDismissUpdate"
+      />
     </template>
+
+    <PanelFooter />
   </div>
 </template>

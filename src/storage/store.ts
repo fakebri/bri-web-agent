@@ -2,21 +2,27 @@ import {
   type AgentConfig,
   DEFAULT_CONFIG,
   DEFAULT_SUBAGENT_TEMPLATES,
+  type ModelLockPref,
+  type ModelOption,
   type QueuedGoal,
   type TabSessionState,
   type ThinkingPref,
   type UsageData,
 } from '../core/types';
+import type { PersistedUpdateCache } from '../core/update-check';
 
 const KEY_CONFIG = 'gwa_config_v1';
 const KEY_USAGE_CACHE = 'gwa_usage_cache_v1';
 const KEY_USAGE_SIG = 'gwa_usage_sig_v1';
 const KEY_USAGE_INTERVAL = 'gwa_usage_interval_v1';
 const KEY_THINKING = 'gwa_thinking_pref_v1';
+const KEY_MODEL_LOCK = 'gwa_model_lock_v1';
+const KEY_AVAILABLE_MODELS = 'gwa_available_models_v1';
 const KEY_WIZ_PREFIX = 'gwa_wiz_prefix_v1';
 const KEY_RUNTIME_SESSIONS = 'gwa_runtime_sessions_v1';
 const KEY_AVAILABLE_MCPS = 'gwa_available_mcps_v1';
 const KEY_GOAL_QUEUE = 'gwa_goal_queue_v1';
+const KEY_UPDATE_CACHE = 'gwa_update_state_v1';
 
 export const CURRENT_CONFIG_SCHEMA_VERSION = 3;
 export const DEFAULT_QUERY_SIGNATURE = '2/5lDNmBrHIZkSoin7wYb4bP/STTnKMgWgTsrorauoKeg=';
@@ -182,6 +188,67 @@ export async function saveThinkingPref(pref: ThinkingPref | null): Promise<void>
   }
 }
 
+export async function loadModelLockPref(): Promise<ModelLockPref | null> {
+  try {
+    const res = await chrome.storage.local.get(KEY_MODEL_LOCK);
+    const pref = res[KEY_MODEL_LOCK] as ModelLockPref | undefined;
+    if (!pref || typeof pref !== 'object') return null;
+    const chatModelId =
+      typeof pref.chatModelId === 'string' && pref.chatModelId.trim()
+        ? pref.chatModelId.trim()
+        : null;
+    const taskModelId =
+      typeof pref.taskModelId === 'string' && pref.taskModelId.trim()
+        ? pref.taskModelId.trim()
+        : null;
+    if (!chatModelId && !taskModelId) return null;
+    return {
+      chatModelId,
+      taskModelId,
+      ...(typeof pref.chatModelLabel === 'string' && pref.chatModelLabel
+        ? { chatModelLabel: pref.chatModelLabel }
+        : {}),
+      ...(typeof pref.taskModelLabel === 'string' && pref.taskModelLabel
+        ? { taskModelLabel: pref.taskModelLabel }
+        : {}),
+      updatedAt: Number(pref.updatedAt) || 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveModelLockPref(pref: ModelLockPref | null): Promise<void> {
+  if (!pref || (!pref.chatModelId && !pref.taskModelId)) {
+    await chrome.storage.local.remove(KEY_MODEL_LOCK);
+  } else {
+    await chrome.storage.local.set({ [KEY_MODEL_LOCK]: pref });
+  }
+}
+
+export async function loadAvailableModels(): Promise<ModelOption[]> {
+  try {
+    const res = await chrome.storage.local.get(KEY_AVAILABLE_MODELS);
+    const list = res[KEY_AVAILABLE_MODELS];
+    return Array.isArray(list)
+      ? list.filter(
+          (m): m is ModelOption =>
+            Boolean(m) &&
+            typeof (m as ModelOption).id === 'string' &&
+            typeof (m as ModelOption).label === 'string'
+        )
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveAvailableModels(models: ModelOption[]): Promise<void> {
+  try {
+    await chrome.storage.local.set({ [KEY_AVAILABLE_MODELS]: models });
+  } catch {}
+}
+
 export async function loadWizPrefix(): Promise<string> {
   const res = await chrome.storage.local.get(KEY_WIZ_PREFIX);
   return typeof res[KEY_WIZ_PREFIX] === 'string' ? res[KEY_WIZ_PREFIX] : '';
@@ -211,4 +278,20 @@ export async function loadGoalQueue(): Promise<{ items: QueuedGoal[]; autoRun: b
 
 export async function saveGoalQueue(items: QueuedGoal[], autoRun: boolean): Promise<void> {
   await chrome.storage.local.set({ [KEY_GOAL_QUEUE]: { items, autoRun } });
+}
+
+export async function loadUpdateCache(): Promise<PersistedUpdateCache | null> {
+  try {
+    const res = await chrome.storage.local.get(KEY_UPDATE_CACHE);
+    const raw = res[KEY_UPDATE_CACHE];
+    return raw && typeof raw === 'object' ? (raw as PersistedUpdateCache) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveUpdateCache(cache: PersistedUpdateCache): Promise<void> {
+  try {
+    await chrome.storage.local.set({ [KEY_UPDATE_CACHE]: cache });
+  } catch {}
 }

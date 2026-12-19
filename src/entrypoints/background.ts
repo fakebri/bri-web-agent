@@ -7,10 +7,13 @@ import {
   type FullSnapshot,
   type HealthCheckItem,
   type HealthReport,
+  type ModelLockPref,
+  type ModelOption,
   type PanelToBgMessage,
   type QueuedGoal,
   type TabSessionState,
   type ThinkingPref,
+  type UpdateState,
   type UsageState,
 } from '../core/types';
 import {
@@ -42,33 +45,50 @@ import { chooseSend, confirmSend, hasQuotaEvidence } from '../core/engine/dispat
 import { enqueueGoal, moveGoal, removeGoal } from '../core/goal-queue';
 import { createSnapshotHub } from '../background/snapshot-hub';
 import { createUsageService } from '../background/usage-service';
+import { createUpdateService } from '../background/update-service';
+import {
+  UPDATE_CHECK_INTERVAL_MINUTES,
+  createInitialUpdateState,
+  sanitizeReleaseUrl,
+} from '../core/update-check';
+import { mergeModelCatalog } from '../core/model-lock';
 import {
   loadAvailableMcps,
+  loadAvailableModels,
   loadConfig,
   loadGoalQueue,
+  loadModelLockPref,
   loadRuntimeSessions,
   loadThinkingPref,
+  loadUpdateCache,
   loadUsageCache,
   loadUsageIntervalMs,
   loadUsageSignature,
   loadWizPrefix,
   saveAvailableMcps,
+  saveAvailableModels,
   saveConfig,
   saveGoalQueue,
+  saveModelLockPref,
   saveRuntimeSessions,
   saveThinkingPref,
+  saveUpdateCache,
   saveUsageIntervalMs,
   saveWizPrefix,
 } from '../storage/store';
 
 const ALARM_TICK = 'gwa_tick_fallback';
 const ALARM_USAGE = 'gwa_usage_refresh';
+const ALARM_UPDATE = 'gwa_update_check';
 const ALARM_QUOTA_WAKE_PREFIX = 'gwa_quota_wake_';
 const NOTIFY_APPROVAL_PREFIX = 'gwa-approval:';
+const NOTIFY_UPDATE_PREFIX = 'gwa-update:';
 
 export default defineBackground(() => {
   let config: AgentConfig = { ...DEFAULT_CONFIG };
   let thinking: ThinkingPref | null = null;
+  let modelLock: ModelLockPref | null = null;
+  let availableModels: ModelOption[] = [];
   let wizPrefix = '';
   let usageSignature = '';
   let availableMcps: string[] = [];
@@ -80,6 +100,29 @@ export default defineBackground(() => {
     data: null,
     intervalMs: 180_000,
   };
+  const getManifestVersion = () => {
+    try {
+      return chrome.runtime?.getManifest?.()?.version || '';
+    } catch {
+      return '';
+    }
+  };
+  const update: UpdateState = createInitialUpdateState(getManifestVersion() || '0.0.0');
+  const updateService = createUpdateService({
+    state: update,
+    getCurrentVersion: () => getManifestVersion() || '0.0.0',
+    loadCache: loadUpdateCache,
+    saveCache: saveUpdateCache,
+    onChange: () => broadcastSnapshot(false),
+    onNewVersion: (next) => {
+      if (!next.latestVersion) return;
+      notifyUser(
+        'Bri-Web-Agent 发现新版本',
+        `v${next.latestVersion} 已发布（当前 v${next.currentVersion}），点击前往 Releases 下载。`,
+        { id: `${NOTIFY_UPDATE_PREFIX}${next.latestVersion}` }
+      );
+    },
+  });
 
   const sessions = new Map<number, TabSessionState>();
   const sendingLocks = new Map<number, string>();
@@ -198,19 +241,35 @@ export default defineBackground(() => {
   function initOnce(): Promise<void> {
     if (!initPromise) {
       initPromise = (async () => {
-        const [cfg, thinkPref, prefix, sig, cachedUsage, intervalMs, savedMcps, savedQueue] =
-          await Promise.all([
-            loadConfig(),
-            loadThinkingPref(),
-            loadWizPrefix(),
-            loadUsageSignature(),
-            loadUsageCache(),
-            loadUsageIntervalMs(),
-            loadAvailableMcps(),
-            loadGoalQueue(),
-          ]);
+        const [
+          cfg,
+          thinkPref,
+          savedModelLock,
+          savedModels,
+          prefix,
+          sig,
+          cachedUsage,
+          intervalMs,
+          savedMcps,
+          savedQueue,
+        ] = await Promise.all([
+          loadConfig(),
+          loadThinkingPref(),
+          loadModelLockPref(),
+          loadAvailableModels(),
+          loadWizPrefix(),
+          loadUsageSignature(),
+          loadUsageCache(),
+          loadUsageIntervalMs(),
+          loadAvailableMcps(),
+          loadGoalQueue(),
+        ]);
         config = cfg;
         thinking = thinkPref;
+        modelLock = savedModelLock;
+        if (savedModels.length > 0 && availableModels.length === 0) {
+          availableModels = savedModels;
+        }
         wizPrefix = prefix;
         usageSignature = sig;
         usage.data = cachedUsage;
@@ -221,6 +280,7 @@ export default defineBackground(() => {
         goalQueue = savedQueue.items;
         queueAutoRun = savedQueue.autoRun;
 
+        await updateService.hydrate();
         await hydratePersistedSessions();
 
         // Service worker restarted mid-cooldown: re-arm wall-clock wake-ups (timers do not survive)
@@ -235,8 +295,12 @@ export default defineBackground(() => {
 
         // Set up persistent MV3 alarms
         chrome.alarms.create(ALARM_TICK, { periodInMinutes: 0.5 });
+        chrome.alarms.create(ALARM_UPDATE, { periodInMinutes: UPDATE_CHECK_INTERVAL_MINUTES });
         scheduleUsageAlarm();
         void refreshUsageQuota();
+        if (getManifestVersion()) {
+          void updateService.checkForUpdates(false);
+        }
 
         await refreshActiveTab();
       })();
@@ -253,7 +317,18 @@ export default defineBackground(() => {
   const lastTodoParsedText = new Map<number, string>();
 
   const hub = createSnapshotHub(
-    () => ({ activeTabId, config, usage, thinking, availableMcps, goalQueue, queueAutoRun }),
+    () => ({
+      activeTabId,
+      config,
+      usage,
+      update,
+      thinking,
+      modelLock,
+      availableModels,
+      availableMcps,
+      goalQueue,
+      queueAutoRun,
+    }),
     () => sessions
   );
 
@@ -1710,6 +1785,14 @@ export default defineBackground(() => {
       broadcastSnapshot();
       return { ok: true };
     },
+    PANEL_CHECK_UPDATE: async () => {
+      await updateService.checkForUpdates(true);
+      return { ok: !update.error, update: { ...update } };
+    },
+    PANEL_DISMISS_UPDATE: async (msg) => {
+      await updateService.dismiss(msg.version);
+      return { ok: true };
+    },
     PANEL_FOCUS_TAB: async (msg) => {
       try {
         const tab = await chrome.tabs.update(msg.tabId, { active: true });
@@ -1747,6 +1830,32 @@ export default defineBackground(() => {
       await saveThinkingPref(msg.pref);
       broadcastSnapshot();
       return { ok: true };
+    },
+    PANEL_SET_MODEL_LOCK: async (msg) => {
+      modelLock = msg.pref;
+      await saveModelLockPref(msg.pref);
+      broadcastSnapshot(false);
+      return { ok: true };
+    },
+    PANEL_DISCOVER_MODELS: async (msg) => {
+      const targetTabId = msg.tabId ?? activeTabId;
+      if (targetTabId === null) {
+        return { ok: false, models: availableModels, error: '请先打开一个 Gemini 标签页' };
+      }
+      const res = await sendTabCommand<{ ok?: boolean; models?: ModelOption[] }>(targetTabId, {
+        type: 'CMD_DISCOVER_MODELS',
+      });
+      if (res?.models && Array.isArray(res.models) && res.models.length > 0) {
+        availableModels = mergeModelCatalog(availableModels, res.models);
+        await saveAvailableModels(availableModels);
+        broadcastSnapshot(false);
+        return { ok: true, models: availableModels };
+      }
+      return {
+        ok: false,
+        models: availableModels,
+        error: '未能读取模型列表，请刷新 Gemini 页面后重试',
+      };
     },
     PANEL_DISCOVER_MCPS: async (msg) => {
       let targetTabId: number | undefined =
@@ -1835,6 +1944,21 @@ export default defineBackground(() => {
           thinking = msg.pref;
           await saveThinkingPref(msg.pref);
           broadcastSnapshot();
+          return;
+        }
+        if (msg.type === 'CONTENT_MODEL_LOCK_UPDATE') {
+          modelLock = msg.pref;
+          await saveModelLockPref(msg.pref);
+          broadcastSnapshot(false);
+          return;
+        }
+        if (msg.type === 'CONTENT_MODEL_CATALOG_UPDATE' && Array.isArray(msg.models)) {
+          const merged = mergeModelCatalog(availableModels, msg.models);
+          if (merged.length > 0 && JSON.stringify(merged) !== JSON.stringify(availableModels)) {
+            availableModels = merged;
+            await saveAvailableModels(availableModels);
+            broadcastSnapshot(false);
+          }
           return;
         }
         if (msg.type === 'CONTENT_REPORT_WIZ_PREFIX' && msg.prefix) {
@@ -1947,6 +2071,13 @@ export default defineBackground(() => {
 
     if (alarm.name === ALARM_USAGE) {
       await refreshUsageQuota();
+      return;
+    }
+
+    if (alarm.name === ALARM_UPDATE) {
+      if (getManifestVersion()) {
+        await updateService.checkForUpdates(false);
+      }
       return;
     }
 
@@ -2073,6 +2204,18 @@ export default defineBackground(() => {
   });
 
   chrome.notifications.onClicked?.addListener((notificationId) => {
+    if (notificationId.startsWith(NOTIFY_UPDATE_PREFIX)) {
+      void initOnce()
+        .then(async () => {
+          const url = sanitizeReleaseUrl(update.releaseUrl);
+          await chrome.tabs.create({ url });
+        })
+        .catch(() => {});
+      try {
+        chrome.notifications.clear(notificationId);
+      } catch {}
+      return;
+    }
     if (!notificationId.startsWith(NOTIFY_APPROVAL_PREFIX)) return;
     const [rawId, promptId] = notificationId.slice(NOTIFY_APPROVAL_PREFIX.length).split(':');
     if (!promptId) return;

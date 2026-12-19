@@ -517,6 +517,60 @@ export function buildVerificationPrompt(config: AgentConfig): string {
 
 export type QuotaPoolLabel = '5h' | 'weekly';
 
+const TIER_LABEL_MAP: Record<string, string> = {
+  TIER_NEON: 'ULTRA',
+  TIER_ULTRA: 'ULTRA',
+  TIER2: 'ULTRA',
+  TIER_PRO: 'PRO',
+  TIER1: 'PRO',
+  TIER_PLUS: 'PLUS',
+  TIER_HELIUM: 'PLUS',
+  TIER_FREE: 'FREE',
+};
+
+/** Estimate total credits in a rolling quota pool from remaining credits and usage ratio. */
+export function estimatePoolTotalCredits(pool: UsageData['fiveHourly']): number | null {
+  if (!pool) return null;
+  const rem = pool.remainingCredits;
+  const pct = pool.percentageUsed;
+  if (typeof rem !== 'number' || !Number.isFinite(rem) || rem <= 0) return null;
+  if (typeof pct !== 'number' || !Number.isFinite(pct) || pct < 0 || pct > 0.98) return null;
+  return rem / (1 - pct);
+}
+
+function classifyCreditsBand(total: number, fiveXCenter: number): '5x' | '20x' | null {
+  // Calibrated on real Ultra 5x pools (5h = 12,000, weekly ≈ 241,920); 20x is scaled at 4×.
+  if (total >= fiveXCenter * 0.65 && total <= fiveXCenter * 1.65) return '5x';
+  const twentyXCenter = fiveXCenter * 4;
+  if (total >= twentyXCenter * 0.65 && total <= twentyXCenter * 1.65) return '20x';
+  return null;
+}
+
+export function inferUltraVariant(usage: UsageData | null | undefined): '5x' | '20x' | null {
+  if (!usage) return null;
+  const base = TIER_LABEL_MAP[usage.subscriptionTier] || usage.subscriptionTier || '';
+  if (base !== 'ULTRA') return null;
+
+  const fiveTotal = estimatePoolTotalCredits(usage.fiveHourly);
+  const weekTotal = estimatePoolTotalCredits(usage.weekly);
+  const fiveBand = fiveTotal !== null ? classifyCreditsBand(fiveTotal, 12_000) : null;
+  const weekBand = weekTotal !== null ? classifyCreditsBand(weekTotal, 241_920) : null;
+
+  if (fiveBand && weekBand) return fiveBand === weekBand ? fiveBand : null;
+  return fiveBand || weekBand || null;
+}
+
+export function formatUsageTierLabel(usage: UsageData | null | undefined): string {
+  const raw = usage?.subscriptionTier || '';
+  const base = TIER_LABEL_MAP[raw] || raw || '';
+  if (!base) return '';
+  if (base === 'ULTRA') {
+    const variant = inferUltraVariant(usage);
+    if (variant) return `ULTRA ${variant}`;
+  }
+  return base;
+}
+
 export interface QuotaGuardResult {
   exceeded: boolean;
   /** Rounded usage % of the pool that triggered (or the 5h pool when nothing triggered). */

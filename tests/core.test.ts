@@ -11,7 +11,10 @@ import {
   buildStartPrompt,
   buildOrchestratorDirective,
   checkQuotaGuard,
+  formatUsageTierLabel,
+  inferUltraVariant,
 } from '../src/core/state-machine';
+import { extractUsageQuerySignature } from '../src/adapters/usage-api';
 import { computeTextSimilarity, detectResponseLoop } from '../src/core/watchdog';
 
 function makeConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
@@ -338,5 +341,72 @@ describe('watchdog: computeTextSimilarity & detectResponseLoop', () => {
       0.78
     );
     assert.equal(normalRes.isLoop, false);
+  });
+});
+
+describe('usage tier inference and query signature extraction', () => {
+  it('infers ULTRA 5x and ULTRA 20x from rolling pool credits without extra permissions', () => {
+    const base: UsageData = {
+      subscriptionTier: 'TIER_NEON',
+      useOverageAiCredits: false,
+      fiveHourly: {
+        poolType: 'GXU_FIVE_HOURLY',
+        percentageUsed: 0,
+        remainingCredits: 12_000,
+        windowRefreshesAt: null,
+      },
+      weekly: {
+        poolType: 'GXU_WEEKLY',
+        percentageUsed: 0.13350213,
+        remainingCredits: 209_623,
+        windowRefreshesAt: null,
+      },
+      fetchedAt: Date.now(),
+    };
+    assert.equal(inferUltraVariant(base), '5x');
+    assert.equal(formatUsageTierLabel(base), 'ULTRA 5x');
+
+    const twentyX: UsageData = {
+      ...base,
+      fiveHourly: { ...base.fiveHourly!, percentageUsed: 0.25, remainingCredits: 36_000 },
+      weekly: { ...base.weekly!, percentageUsed: 0.5, remainingCredits: 483_840 },
+    };
+    assert.equal(formatUsageTierLabel(twentyX), 'ULTRA 20x');
+
+    // Conflicting or near-100% pools fall back safely to plain ULTRA
+    const conflicting: UsageData = {
+      ...base,
+      fiveHourly: { ...base.fiveHourly!, percentageUsed: 0, remainingCredits: 48_000 },
+    };
+    assert.equal(formatUsageTierLabel(conflicting), 'ULTRA');
+
+    const nearLimit: UsageData = {
+      ...base,
+      fiveHourly: { ...base.fiveHourly!, percentageUsed: 0.99, remainingCredits: 120 },
+      weekly: { ...base.weekly!, percentageUsed: 0.995, remainingCredits: 1200 },
+    };
+    assert.equal(formatUsageTierLabel(nearLimit), 'ULTRA');
+
+    const outOfBand: UsageData = {
+      ...base,
+      fiveHourly: { ...base.fiveHourly!, percentageUsed: 0, remainingCredits: 200_000 },
+      weekly: null,
+    };
+    assert.equal(formatUsageTierLabel(outOfBand), 'ULTRA');
+
+    // Non-Ultra tiers never append 5x/20x
+    assert.equal(formatUsageTierLabel({ ...base, subscriptionTier: 'TIER1' }), 'PRO');
+    assert.equal(formatUsageTierLabel({ ...base, subscriptionTier: 'TIER_HELIUM' }), 'PLUS');
+    assert.equal(formatUsageTierLabel({ ...base, subscriptionTier: 'TIER2' }), 'ULTRA 5x');
+  });
+
+  it('extracts UsagePageQuery signature across nested metadata braces', () => {
+    const snippet =
+      ';var P={kind:`PreloadableConcreteRequest`,params:{id:`2/5lDNmBrHIZkSoin7wYb4bP/STTnKMgWgTsrorauoKeg=`,metadata:{},name:`UsagePageQuery`,operationKind:`query`,text:null}}';
+    assert.equal(
+      extractUsageQuerySignature(snippet),
+      '2/5lDNmBrHIZkSoin7wYb4bP/STTnKMgWgTsrorauoKeg='
+    );
+    assert.equal(extractUsageQuerySignature('no query here'), null);
   });
 });

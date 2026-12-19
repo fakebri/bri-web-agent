@@ -1,6 +1,6 @@
 {
   "name": "bri-web-agent",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "license": "MIT",
   "private": true,
   "description": "Chrome/Edge MV3 Extension (WXT + Vue 3 + TypeScript) for Bri-Web-Agent: Goal Workflow, Slash Modes, Task Thinking Unlock, Quota Telemetry, MCP Permission Guard & Watchdog.",

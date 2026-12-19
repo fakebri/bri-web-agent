@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { ThinkingPref, UsageState } from '../core/types';
+import { formatUsageTierLabel } from '../core/state-machine';
 import {
   INTERVAL_OPTIONS,
-  TIER_MAP,
   formatPct,
   formatResetTime,
   levelColor,
@@ -19,10 +19,7 @@ const emit = defineEmits<{
   changeInterval: [ms: number];
 }>();
 
-const tierLabel = computed(() => {
-  const t = props.usage.data?.subscriptionTier || '';
-  return TIER_MAP[t] || t || '';
-});
+const tierLabel = computed(() => formatUsageTierLabel(props.usage.data));
 
 function onSelectInterval(e: Event) {
   const val = Number((e.target as HTMLSelectElement).value);

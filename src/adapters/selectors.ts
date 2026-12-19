@@ -96,9 +96,11 @@ export const SELECTORS = {
 
   mentionItems: '[role="option"], [role="menuitem"], mat-option, gem-menu-item, button, li',
 
-  // Thinking level UI
+  // Thinking level & model selector UI
   modeMenuButton: 'button[data-test-id="bard-mode-menu-button"]',
   modePillLabel: '[data-test-id="logo-pill-label-container"]',
+  modelOptionItems:
+    'gem-menu-item[data-test-id^="bard-mode-option-"], [role="menuitemradio"][data-test-id^="bard-mode-option-"]',
   thinkingSubmenuTrigger:
     'gem-menu-item[value="thinking_level"], gem-menu-item[jslog^="323337;"], [role="menuitem"][value="thinking_level"]',
   thinkingOptionItems:

@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { DEFAULT_CONFIG, type TabSessionState } from '../src/core/types';
+import { createInitialUpdateState } from '../src/core/update-check';
 import { createInitialSession, pushLog } from '../src/core/state-machine';
 import {
   createSnapshotHub,
@@ -39,7 +40,10 @@ function setup(nTabs = 3) {
     activeTabId: 1,
     config: { ...DEFAULT_CONFIG },
     usage: { loading: false, error: null, data: null, intervalMs: 180_000 },
+    update: createInitialUpdateState('1.0.1'),
     thinking: null,
+    modelLock: null,
+    availableModels: [],
     availableMcps: [],
     goalQueue: [],
     queueAutoRun: false,

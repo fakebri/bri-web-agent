@@ -1,34 +1,86 @@
 import { SELECTORS } from './selectors';
-import { sleep } from './gemini-dom';
-import { ThinkingPref } from '../core/types';
-import { loadThinkingPref, saveThinkingPref } from '../storage/store';
+import { isInTaskMode, sleep } from './gemini-dom';
+import {
+  extractModelIdFromOptionTestId,
+  formatMenuItemModelLabel,
+  hasAnyModelLock,
+  mergeModelCatalog,
+  resolveTargetModelId,
+  updateModelLockPref,
+} from '../core/model-lock';
+import type { ModelLockPref, ModelOption, ThinkingPref } from '../core/types';
+import {
+  loadAvailableModels,
+  loadModelLockPref,
+  loadThinkingPref,
+  saveAvailableModels,
+  saveModelLockPref,
+  saveThinkingPref,
+} from '../storage/store';
 
 const LEVEL_LABELS: Record<number, string> = { 1: '低', 4: '中', 2: '高', 3: '极低' };
 
+export interface ThinkingGuardOptions {
+  onPrefChanged?: (pref: ThinkingPref) => void;
+  onModelLockChanged?: (pref: ModelLockPref | null) => void;
+  onModelsChanged?: (models: ModelOption[]) => void;
+}
+
 export interface ThinkingGuardHandle {
   notifyHeaderLevel: (level: number) => void;
+  updateModelCatalog: (models: ModelOption[]) => void;
+  discoverModels: () => Promise<ModelOption[]>;
 }
 
 export function installThinkingLevelGuard(
-  onPrefChanged?: (pref: ThinkingPref) => void
+  onPrefChangedOrOpts?: ((pref: ThinkingPref) => void) | ThinkingGuardOptions
 ): ThinkingGuardHandle {
+  const opts: ThinkingGuardOptions =
+    typeof onPrefChangedOrOpts === 'function'
+      ? { onPrefChanged: onPrefChangedOrOpts }
+      : onPrefChangedOrOpts || {};
+
   let cachedPref: ThinkingPref | null = null;
+  let cachedModelLock: ModelLockPref | null = null;
+  let cachedModels: ModelOption[] = [];
   let isRestoring = false;
   let checkTimer: number | null = null;
   let verifiedSignature: string | null = null;
+  let verifiedModelSignature: string | null = null;
   let lastHeaderLevel: number | null = null;
   let lastHeaderAt = 0;
   const unsupportedModeLevels = new Set<string>();
+  const unsupportedModels = new Set<string>();
   const attemptHistory = new Map<string, { count: number; resetAt: number }>();
 
-  loadThinkingPref().then((pref) => {
-    cachedPref = pref;
-    syncActiveWatchers();
-    if (pref) scheduleCheck(300, 'storage-init');
-  });
+  function hasActiveGuard(): boolean {
+    return Boolean(cachedPref || hasAnyModelLock(cachedModelLock));
+  }
+
+  function persistMergedModels(incoming: ModelOption[], notify = true): void {
+    const merged = mergeModelCatalog(cachedModels, incoming);
+    if (merged.length === 0) return;
+    const changed = JSON.stringify(merged) !== JSON.stringify(cachedModels);
+    cachedModels = merged;
+    if (changed) {
+      void saveAvailableModels(merged);
+      if (notify) opts.onModelsChanged?.(merged);
+    }
+  }
+
+  Promise.all([loadThinkingPref(), loadModelLockPref(), loadAvailableModels()]).then(
+    ([pref, modelLock, models]) => {
+      cachedPref = pref;
+      cachedModelLock = modelLock;
+      if (models.length > 0) cachedModels = models;
+      syncActiveWatchers();
+      if (hasActiveGuard()) scheduleCheck(300, 'storage-init');
+    }
+  );
 
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === 'local' && changes.gwa_thinking_pref_v1) {
+    if (area !== 'local') return;
+    if (changes.gwa_thinking_pref_v1) {
       cachedPref = (changes.gwa_thinking_pref_v1.newValue as ThinkingPref) || null;
       verifiedSignature = null;
       attemptHistory.clear();
@@ -36,6 +88,20 @@ export function installThinkingLevelGuard(
       if (cachedPref) {
         scheduleCheck(120, 'storage-sync');
       }
+    }
+    if (changes.gwa_model_lock_v1) {
+      cachedModelLock = (changes.gwa_model_lock_v1.newValue as ModelLockPref) || null;
+      verifiedModelSignature = null;
+      unsupportedModels.clear();
+      attemptHistory.clear();
+      syncActiveWatchers();
+      if (hasAnyModelLock(cachedModelLock)) {
+        scheduleCheck(120, 'model-lock-sync');
+      }
+    }
+    if (changes.gwa_available_models_v1?.newValue) {
+      const incoming = changes.gwa_available_models_v1.newValue as ModelOption[];
+      if (Array.isArray(incoming)) cachedModels = mergeModelCatalog(cachedModels, incoming);
     }
   });
 
@@ -145,8 +211,25 @@ export function installThinkingLevelGuard(
     if (document.getElementById('gwa-restore-style')) return;
     const style = document.createElement('style');
     style.id = 'gwa-restore-style';
-    style.textContent = 'html.gwa-restoring .cdk-overlay-container { opacity: 0 !important; }';
+    style.textContent =
+      'html.gwa-restoring .cdk-overlay-container, html.gwa-restoring .cdk-overlay-popover { opacity: 0 !important; }';
     (document.head || document.documentElement).appendChild(style);
+  }
+
+  function harvestModelOptionsFromDom(): ModelOption[] {
+    const items = Array.from(document.querySelectorAll<HTMLElement>(SELECTORS.modelOptionItems));
+    const found: ModelOption[] = [];
+    for (const item of items) {
+      const id = extractModelIdFromOptionTestId(item.getAttribute('data-test-id'));
+      if (!id) continue;
+      const existing = cachedModels.find((m) => m.id === id);
+      const label = existing?.label || formatMenuItemModelLabel(item.textContent || '', id);
+      found.push({ id, label });
+    }
+    if (found.length > 0) {
+      persistMergedModels(found);
+    }
+    return found;
   }
 
   async function waitForElement<T>(finder: () => T | null, timeoutMs: number): Promise<T | null> {
@@ -193,8 +276,32 @@ export function installThinkingLevelGuard(
 
   function recordManualSelection(item: Element): void {
     if (isRestoring) return;
-    if (!isThinkingLevelMenuItem(item)) return;
     if (item.getAttribute('aria-disabled') === 'true') return;
+
+    const modelId = extractModelIdFromOptionTestId(item.getAttribute('data-test-id'));
+    if (modelId) {
+      const existing = cachedModels.find((m) => m.id === modelId);
+      const label = existing?.label || formatMenuItemModelLabel(item.textContent || '', modelId);
+      persistMergedModels([{ id: modelId, label }]);
+      const inTaskMode = isInTaskMode();
+      if (resolveTargetModelId(cachedModelLock, inTaskMode)) {
+        const nextLock = updateModelLockPref(
+          cachedModelLock,
+          inTaskMode ? 'task' : 'chat',
+          modelId,
+          label
+        );
+        cachedModelLock = nextLock;
+        verifiedModelSignature = null;
+        attemptHistory.clear();
+        syncActiveWatchers();
+        void saveModelLockPref(nextLock);
+        opts.onModelLockChanged?.(nextLock);
+      }
+      return;
+    }
+
+    if (!isThinkingLevelMenuItem(item)) return;
     const info = extractThinkingLevelFromItem(item);
     if (info && info.level) {
       const pref: ThinkingPref = {
@@ -207,7 +314,7 @@ export function installThinkingLevelGuard(
       attemptHistory.clear();
       syncActiveWatchers();
       saveThinkingPref(pref);
-      onPrefChanged?.(pref);
+      opts.onPrefChanged?.(pref);
     }
   }
 
@@ -240,21 +347,118 @@ export function installThinkingLevelGuard(
     true
   );
 
+  function canAttempt(key: string): boolean {
+    const now = Date.now();
+    const hist = attemptHistory.get(key);
+    if (hist && now < hist.resetAt) {
+      if (hist.count >= 2) return false;
+      hist.count += 1;
+      return true;
+    }
+    attemptHistory.set(key, { count: 1, resetAt: now + 6000 });
+    return true;
+  }
+
+  async function restoreModelLock(modeBtn: HTMLButtonElement, reason: string): Promise<boolean> {
+    const inTaskMode = isInTaskMode();
+    const targetModelId = resolveTargetModelId(cachedModelLock, inTaskMode);
+    if (!targetModelId) return false;
+
+    const modeName = inTaskMode ? 'task' : 'chat';
+    const unsupportedKey = `${modeName}:${targetModelId}`;
+    if (unsupportedModels.has(unsupportedKey)) return false;
+
+    const currentModelId = extractModeIdFromButton(modeBtn);
+    const modelSig = `${modeName}|${currentModelId}|${targetModelId}`;
+    if (currentModelId && currentModelId === targetModelId) {
+      verifiedModelSignature = modelSig;
+      return false;
+    }
+    if (verifiedModelSignature === modelSig) return false;
+    if (!canAttempt(`model:${modelSig}`)) return false;
+
+    isRestoring = true;
+    ensureRestoreStyle();
+    document.documentElement.classList.add('gwa-restoring');
+    try {
+      modeBtn.click();
+      const options = await waitForElement(() => {
+        const items = Array.from(
+          document.querySelectorAll<HTMLElement>(SELECTORS.modelOptionItems)
+        );
+        return items.length > 0 ? items : null;
+      }, 650);
+      if (!options) {
+        await closeMenuIfOpen(modeBtn);
+        return false;
+      }
+
+      harvestModelOptionsFromDom();
+      const targetItem = options.find(
+        (el) => extractModelIdFromOptionTestId(el.getAttribute('data-test-id')) === targetModelId
+      );
+      if (!targetItem || targetItem.getAttribute('aria-disabled') === 'true') {
+        unsupportedModels.add(unsupportedKey);
+        await closeMenuIfOpen(modeBtn);
+        return false;
+      }
+
+      if (targetItem.getAttribute('aria-checked') === 'true') {
+        verifiedModelSignature = modelSig;
+        await closeMenuIfOpen(modeBtn);
+        return false;
+      }
+
+      const label =
+        cachedModels.find((m) => m.id === targetModelId)?.label ||
+        formatMenuItemModelLabel(targetItem.textContent || '', targetModelId);
+      console.info(
+        `[Bri-Web-Agent] ${inTaskMode ? '任务' : '对话'}模式模型自动切换 (${reason}) -> ${label}`
+      );
+      targetItem.click();
+      await sleep(180);
+      await closeMenuIfOpen(modeBtn);
+      verifiedModelSignature = `${modeName}|${targetModelId}|${targetModelId}`;
+      verifiedSignature = null;
+      return true;
+    } catch {
+      await closeMenuIfOpen(modeBtn);
+      return false;
+    } finally {
+      document.documentElement.classList.remove('gwa-restoring');
+      isRestoring = false;
+    }
+  }
+
   async function checkAndRestore(reason: string): Promise<void> {
     if (isRestoring || document.hidden) return;
-    const preferred = cachedPref;
-    if (!preferred) return;
+    if (!hasActiveGuard()) return;
 
     const modeBtn = getModeButton();
     if (!modeBtn || modeBtn.disabled || modeBtn.getAttribute('aria-disabled') === 'true') return;
     if (modeBtn.getAttribute('aria-expanded') === 'true') return;
 
-    const modeId = extractModeIdFromButton(modeBtn);
+    // 1. Apply Chat/Task model lock first (switching model can reset thinking level)
+    const switchedModel = await restoreModelLock(modeBtn, reason);
+    if (switchedModel && cachedPref) {
+      await sleep(100);
+    }
+
+    // 2. Apply thinking level guard
+    const preferred = cachedPref;
+    if (!preferred) return;
+
+    const currentBtn = getModeButton();
+    if (!currentBtn || currentBtn.disabled || currentBtn.getAttribute('aria-disabled') === 'true')
+      return;
+    if (currentBtn.getAttribute('aria-expanded') === 'true') return;
+
+    const modeId = extractModeIdFromButton(currentBtn);
     const modeKey = `${modeId}:${preferred.level}`;
     if (modeId && unsupportedModeLevels.has(modeKey)) return;
 
-    const sig = getButtonSignature(modeBtn, preferred.level);
-    const detectedLevel = parseLevelFromButtonText(modeBtn);
+    const sig = getButtonSignature(currentBtn, preferred.level);
+    const detectedLevel = parseLevelFromButtonText(currentBtn);
     const headerMismatch =
       lastHeaderLevel !== null &&
       Date.now() - lastHeaderAt < 4000 &&
@@ -270,28 +474,21 @@ export function installThinkingLevelGuard(
     }
     if (verifiedSignature === sig && !headerMismatch) return;
 
-    const now = Date.now();
-    const hist = attemptHistory.get(sig);
-    if (hist && now < hist.resetAt) {
-      if (hist.count >= 2) return;
-      hist.count += 1;
-    } else {
-      attemptHistory.set(sig, { count: 1, resetAt: now + 6000 });
-    }
+    if (!canAttempt(`think:${sig}`)) return;
 
     isRestoring = true;
     ensureRestoreStyle();
     document.documentElement.classList.add('gwa-restoring');
 
     try {
-      modeBtn.click();
+      currentBtn.click();
       const trigger = await waitForElement(
         () => document.querySelector<HTMLElement>(SELECTORS.thinkingSubmenuTrigger),
         650
       );
       if (!trigger || trigger.getAttribute('aria-disabled') === 'true') {
         if (modeId) unsupportedModeLevels.add(modeKey);
-        await closeMenuIfOpen(modeBtn);
+        await closeMenuIfOpen(currentBtn);
         return;
       }
 
@@ -311,7 +508,7 @@ export function installThinkingLevelGuard(
       }
 
       if (!options || options.length === 0) {
-        await closeMenuIfOpen(modeBtn);
+        await closeMenuIfOpen(currentBtn);
         return;
       }
 
@@ -326,13 +523,13 @@ export function installThinkingLevelGuard(
 
       if (!targetItem || targetItem.getAttribute('aria-disabled') === 'true') {
         if (modeId) unsupportedModeLevels.add(modeKey);
-        await closeMenuIfOpen(modeBtn);
+        await closeMenuIfOpen(currentBtn);
         return;
       }
 
       if (targetItem.getAttribute('aria-checked') === 'true') {
-        await closeMenuIfOpen(modeBtn);
-        verifiedSignature = getButtonSignature(modeBtn, preferred.level);
+        await closeMenuIfOpen(currentBtn);
+        verifiedSignature = getButtonSignature(currentBtn, preferred.level);
         lastHeaderLevel = preferred.level;
         lastHeaderAt = Date.now();
         return;
@@ -343,12 +540,12 @@ export function installThinkingLevelGuard(
       );
       targetItem.click();
       await sleep(120);
-      await closeMenuIfOpen(modeBtn);
+      await closeMenuIfOpen(currentBtn);
       lastHeaderLevel = preferred.level;
       lastHeaderAt = Date.now();
-      verifiedSignature = getButtonSignature(modeBtn, preferred.level);
+      verifiedSignature = getButtonSignature(currentBtn, preferred.level);
     } catch {
-      await closeMenuIfOpen(modeBtn);
+      await closeMenuIfOpen(currentBtn);
     } finally {
       document.documentElement.classList.remove('gwa-restoring');
       isRestoring = false;
@@ -371,7 +568,7 @@ export function installThinkingLevelGuard(
   function ensureObserver(): MutationObserver {
     if (!observer) {
       observer = new MutationObserver((mutations) => {
-        if (isRestoring || !cachedPref) return;
+        if (isRestoring || !hasActiveGuard()) return;
         const modeBtn = getModeButton();
         if (!modeBtn) return;
 
@@ -398,7 +595,7 @@ export function installThinkingLevelGuard(
 
   function syncActiveWatchers(): void {
     const root = document.body || document.documentElement;
-    if (cachedPref && root) {
+    if (hasActiveGuard() && root) {
       if (!observing) {
         ensureObserver().observe(root, {
           childList: true,
@@ -410,7 +607,7 @@ export function installThinkingLevelGuard(
       }
       if (periodicTimer === null) {
         periodicTimer = window.setInterval(() => {
-          if (!document.hidden && !isRestoring && cachedPref) {
+          if (!document.hidden && !isRestoring && hasActiveGuard()) {
             checkAndRestore('periodic-check');
           }
         }, 2000);
@@ -432,8 +629,36 @@ export function installThinkingLevelGuard(
   }
 
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && cachedPref) scheduleCheck(150, 'tab-visible');
+    if (!document.hidden && hasActiveGuard()) scheduleCheck(150, 'tab-visible');
   });
+
+  async function discoverModels(): Promise<ModelOption[]> {
+    if (isRestoring) return cachedModels;
+    const modeBtn = getModeButton();
+    if (!modeBtn || modeBtn.disabled || modeBtn.getAttribute('aria-disabled') === 'true') {
+      return cachedModels;
+    }
+    if (modeBtn.getAttribute('aria-expanded') === 'true') {
+      harvestModelOptionsFromDom();
+      return cachedModels;
+    }
+    isRestoring = true;
+    ensureRestoreStyle();
+    document.documentElement.classList.add('gwa-restoring');
+    try {
+      modeBtn.click();
+      await waitForElement(() => {
+        const items = document.querySelectorAll(SELECTORS.modelOptionItems);
+        return items.length > 0 ? items : null;
+      }, 650);
+      harvestModelOptionsFromDom();
+    } finally {
+      await closeMenuIfOpen(modeBtn);
+      document.documentElement.classList.remove('gwa-restoring');
+      isRestoring = false;
+    }
+    return cachedModels;
+  }
 
   return {
     notifyHeaderLevel(level: number) {
@@ -443,5 +668,11 @@ export function installThinkingLevelGuard(
         scheduleCheck(120, `header-mismatch:${level}->${cachedPref.level}`);
       }
     },
+    updateModelCatalog(models: ModelOption[]) {
+      if (Array.isArray(models) && models.length > 0) {
+        persistMergedModels(models);
+      }
+    },
+    discoverModels,
   };
 }

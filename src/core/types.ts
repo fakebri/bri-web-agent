@@ -345,9 +345,36 @@ export interface UsageState {
   intervalMs: number;
 }
 
+export interface UpdateState {
+  currentVersion: string;
+  latestVersion: string | null;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  releaseName: string | null;
+  publishedAt: string | null;
+  checkedAt: number | null;
+  checking: boolean;
+  error: string | null;
+  dismissedVersion: string | null;
+}
+
 export interface ThinkingPref {
   level: number;
   label: string;
+  updatedAt: number;
+}
+
+export interface ModelOption {
+  id: string;
+  label: string;
+  desc?: string;
+}
+
+export interface ModelLockPref {
+  chatModelId: string | null;
+  taskModelId: string | null;
+  chatModelLabel?: string;
+  taskModelLabel?: string;
   updatedAt: number;
 }
 
@@ -389,7 +416,10 @@ export interface FullSnapshot {
   activeTabId: number | null;
   config: AgentConfig;
   usage: UsageState;
+  update: UpdateState;
   thinking: ThinkingPref | null;
+  modelLock: ModelLockPref | null;
+  availableModels: ModelOption[];
   availableMcps: string[];
   goalQueue: QueuedGoal[];
   queueAutoRun: boolean;
@@ -401,6 +431,8 @@ export interface FullSnapshot {
 export type ContentToBgMessage =
   | { type: 'CONTENT_HEARTBEAT'; obs: DomObservation }
   | { type: 'CONTENT_THINKING_UPDATE'; pref: ThinkingPref }
+  | { type: 'CONTENT_MODEL_LOCK_UPDATE'; pref: ModelLockPref | null }
+  | { type: 'CONTENT_MODEL_CATALOG_UPDATE'; models: ModelOption[] }
   | { type: 'CONTENT_REPORT_WIZ_PREFIX'; prefix: string }
   | {
       type: 'CONTENT_START_GOAL_COMMAND';
@@ -432,6 +464,7 @@ export type BgToContentCommand =
   | { type: 'CMD_CLICK_RETRY'; pathname: string }
   | { type: 'CMD_FETCH_USAGE_FALLBACK'; querySignature: string; prefix?: string }
   | { type: 'CMD_DISCOVER_MCPS' }
+  | { type: 'CMD_DISCOVER_MODELS' }
   | { type: 'CMD_HEALTH_CHECK' }
   | { type: 'CMD_NEW_CHAT'; pathname: string }
   | { type: 'CMD_SYNC_TAB_STATE'; overrides: TabModeOverrides; goalActive: boolean };
@@ -470,11 +503,15 @@ export type PanelToBgMessage =
     }
   | { type: 'PANEL_REFRESH_USAGE' }
   | { type: 'PANEL_SET_USAGE_INTERVAL'; intervalMs: number }
+  | { type: 'PANEL_CHECK_UPDATE' }
+  | { type: 'PANEL_DISMISS_UPDATE'; version?: string }
   | { type: 'PANEL_FOCUS_TAB'; tabId: number }
   | { type: 'PANEL_CLEAR_LOGS'; tabId: number }
   | { type: 'PANEL_REVOKE_SESSION_ALLOW'; tabId: number; rule: string }
   | { type: 'PANEL_DISCOVER_MCPS'; tabId?: number }
+  | { type: 'PANEL_DISCOVER_MODELS'; tabId?: number }
   | { type: 'PANEL_SET_THINKING'; pref: ThinkingPref | null }
+  | { type: 'PANEL_SET_MODEL_LOCK'; pref: ModelLockPref | null }
   | { type: 'PANEL_HEALTH_CHECK'; tabId: number }
   | { type: 'PANEL_QUEUE_ADD'; text: string }
   | { type: 'PANEL_QUEUE_REMOVE'; id: string }

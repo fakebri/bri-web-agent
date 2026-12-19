@@ -5,6 +5,7 @@ import {
   type SlashCommandDef,
 } from '../core/slash-commands';
 import { getEditorElement, getEditorText, isInTaskMode, replaceEditorText } from './gemini-dom';
+import { SELECTORS } from './selectors';
 
 export interface SlashMenuHandle {
   isOpen: () => boolean;
@@ -21,6 +22,7 @@ const MENU_CSS = `
 .gwa-slash-menu {
   position: fixed;
   z-index: 2147483640;
+  box-sizing: border-box;
   min-width: 280px;
   max-width: 380px;
   max-height: 320px;
@@ -32,15 +34,40 @@ const MENU_CSS = `
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
   backdrop-filter: blur(14px);
   color: #f1f3f5;
+  color-scheme: dark;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   font-size: 12px;
   user-select: none;
+}
+.gwa-slash-menu::-webkit-scrollbar {
+  width: 6px;
+}
+.gwa-slash-menu::-webkit-scrollbar-track {
+  background: transparent;
+  margin: 6px 0;
+}
+.gwa-slash-menu::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+}
+.gwa-slash-menu::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.34);
 }
 .gwa-slash-menu.light {
   background: rgba(255, 255, 255, 0.97);
   border-color: rgba(0, 0, 0, 0.1);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.14);
   color: #1f2328;
+  color-scheme: light;
+  scrollbar-color: rgba(0, 0, 0, 0.22) transparent;
+}
+.gwa-slash-menu.light::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.22);
+}
+.gwa-slash-menu.light::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.34);
 }
 .gwa-slash-head {
   display: flex;
@@ -261,8 +288,14 @@ export function installSlashCommandMenu(
     }
 
     menuEl.style.display = 'block';
-    const menuH = Math.min(menuEl.offsetHeight || 160, 320);
-    const top = Math.max(10, rect.top - menuH - 8);
+    const menuH = Math.ceil(menuEl.getBoundingClientRect().height || menuEl.offsetHeight || 160);
+    const inputContainer = editor.closest?.(SELECTORS.inputContainers);
+    const containerTop = inputContainer?.getBoundingClientRect().top;
+    const anchorTop =
+      typeof containerTop === 'number' && containerTop > 0 && containerTop < rect.top
+        ? containerTop
+        : rect.top;
+    const top = Math.max(10, anchorTop - menuH - 10);
     const left = Math.max(10, Math.min(rect.left, window.innerWidth - 360));
     menuEl.style.left = `${Math.round(left)}px`;
     menuEl.style.top = `${Math.round(top)}px`;

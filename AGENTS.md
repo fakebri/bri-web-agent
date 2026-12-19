@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for coding agents working in **Bri-Web-Agent** (`gemini-web-agent` repo) — a WXT + Vue 3 + TypeScript browser extension (Chrome MV3, Edge MV3, Firefox MV2) for `https://gemini.google.com/*`.
+Guidance for coding agents working in **Bri Web Agent** (`gemini-web-agent` repo) — a WXT + Vue 3 + TypeScript browser extension (Chrome MV3, Edge MV3, Firefox MV2) for `https://gemini.google.com/*`.
 
 ## Commands
 
@@ -68,7 +68,7 @@ pnpm format && pnpm lint && pnpm typecheck && pnpm test && pnpm build:all
    - Hidden `0x0` `mat-progress-spinner` elements remain in the DOM when idle — always check visibility (`firstVisibleMatching`) when detecting busy state.
    - Gemini Web exposes no server-side token count API; context telemetry relies on `hNvQHb` + `processSession` + DOM fallback with `estimateGeminiTokens`.
 5. **Storage Compatibility**:
-   - Product display name is **Bri-Web-Agent**, package name is `bri-web-agent`, but persisted storage keys (`gwa_config_v1`, etc.) must stay unchanged so existing users do not lose settings.
+   - Product display name is **Bri Web Agent**, package name is `bri-web-agent`, but persisted storage keys (`gwa_config_v1`, etc.) must stay unchanged so existing users do not lose settings.
 6. **UI & Panel RPC**:
    - `onUpdateConfig` is debounced in `usePanelController.ts`; actions that rely on the latest form state (e.g. `onStartGoal`) must `await flushPendingConfig()` first.
    - Keep UI copy and layout compact and minimal (no verbose helper banners or redundant section headers).

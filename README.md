@@ -1,4 +1,4 @@
-# Bri-Web-Agent
+# Bri Web Agent
 
 给 Gemini 网页版（`gemini.google.com`）用的浏览器扩展，支持 **Chrome / Edge / Firefox**。
 
@@ -78,13 +78,6 @@ pnpm zip:all      # 打包三端 .zip 到 .output/
 | `Alt + Shift + R` | 继续当前标签页的 Goal             |
 | `Alt + Shift + S` | 全局急停（停止所有标签页的 Goal） |
 | `Ctrl + Alt + D`  | 切换 Gemini `/devmode`            |
-
-## 计划（Features List）
-
-- [x] 加入更新检测
-- [x] 在面板底部展示项目地址
-- [x] 支持任务模式 / 对话模式分别锁定模型
-- [x] 增加自定义 Skill（支持文件上传使用）及预设 Skill
 
 ## 开发
 

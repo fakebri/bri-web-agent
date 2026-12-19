@@ -413,7 +413,7 @@ export function installThinkingLevelGuard(
         cachedModels.find((m) => m.id === targetModelId)?.label ||
         formatMenuItemModelLabel(targetItem.textContent || '', targetModelId);
       console.info(
-        `[Bri-Web-Agent] ${inTaskMode ? '任务' : '对话'}模式模型自动切换 (${reason}) -> ${label}`
+        `[Bri Web Agent] ${inTaskMode ? '任务' : '对话'}模式模型自动切换 (${reason}) -> ${label}`
       );
       targetItem.click();
       await sleep(180);
@@ -536,7 +536,7 @@ export function installThinkingLevelGuard(
       }
 
       console.info(
-        `[Bri-Web-Agent] 检测到思考等级被重置 (${reason})，自动还原为 ${preferred.label}`
+        `[Bri Web Agent] 检测到思考等级被重置 (${reason})，自动还原为 ${preferred.label}`
       );
       targetItem.click();
       await sleep(120);

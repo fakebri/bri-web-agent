@@ -33,6 +33,7 @@ export const SELECTORS = {
     'rich-textarea textarea',
     'textarea[aria-label]',
   ],
+  inputContainers: 'input-area-v2, .input-area-container',
 
   stopButtons: [
     'button.send-button.stop',

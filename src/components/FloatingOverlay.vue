@@ -682,7 +682,7 @@ function closeCard() {
     >
       <div class="gum-card-head">
         <div class="gum-card-title-wrap">
-          <span class="gum-card-title">Bri-Web-Agent</span>
+          <span class="gum-card-title">Bri Web Agent</span>
         </div>
         <div class="gum-footer-group">
           <button

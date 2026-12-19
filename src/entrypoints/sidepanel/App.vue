@@ -86,7 +86,7 @@ const sideTab = ref<'main' | 'modes'>('main');
                   : 'var(--muted)',
           }"
         />
-        <span style="font-size: 14px; font-weight: 700">Bri-Web-Agent</span>
+        <span style="font-size: 14px; font-weight: 700">Bri Web Agent</span>
         <span class="badge badge-muted">MV3</span>
       </div>
       <a

@@ -123,7 +123,7 @@ export default defineBackground(() => {
     onNewVersion: (next) => {
       if (!next.latestVersion) return;
       notifyUser(
-        'Bri-Web-Agent 发现新版本',
+        'Bri Web Agent 发现新版本',
         `v${next.latestVersion} 已发布（当前 v${next.currentVersion}），点击前往 Releases 下载。`,
         { id: `${NOTIFY_UPDATE_PREFIX}${next.latestVersion}` }
       );
@@ -614,14 +614,14 @@ export default defineBackground(() => {
     pushTimeline(session, 'stop', `[${status}] ${reason}`);
     if (notify) {
       const titleMap: Partial<Record<TabSessionState['status'], string>> = {
-        completed: 'Bri-Web-Agent 已完成',
-        pending_review: 'Bri-Web-Agent 等待人工验收',
-        waiting_approval: 'Bri-Web-Agent 等待权限审批',
-        waiting_quota: 'Bri-Web-Agent 额度已达上限，等待刷新',
-        stopped: 'Bri-Web-Agent 已停止',
-        paused: 'Bri-Web-Agent 已暂停',
+        completed: 'Bri Web Agent 已完成',
+        pending_review: 'Bri Web Agent 等待人工验收',
+        waiting_approval: 'Bri Web Agent 等待权限审批',
+        waiting_quota: 'Bri Web Agent 额度已达上限，等待刷新',
+        stopped: 'Bri Web Agent 已停止',
+        paused: 'Bri Web Agent 已暂停',
       };
-      notifyUser(titleMap[status] || 'Bri-Web-Agent 状态更新', reason);
+      notifyUser(titleMap[status] || 'Bri Web Agent 状态更新', reason);
     }
     broadcastSnapshot(true, true);
 
@@ -1006,7 +1006,7 @@ export default defineBackground(() => {
           if (isRunning) {
             const reason = `工具「${prompt.toolName.slice(0, 36)}」触发审批拦截（${evalRes.matchedRule}），请在浮窗/侧边栏决策`;
             stopSession(session, 'waiting_approval', reason, false);
-            notifyUser('Bri-Web-Agent 等待权限审批', reason, approvalNotifyOpts);
+            notifyUser('Bri Web Agent 等待权限审批', reason, approvalNotifyOpts);
           } else {
             const msg = `全局风控拦截工具「${prompt.toolName.slice(0, 36)}」（${evalRes.matchedRule}），等待人工审批`;
             pushLog(session, msg, 'warn');
@@ -2184,7 +2184,7 @@ export default defineBackground(() => {
         const q = checkQuotaGuard(data, config);
         if (!q.exceeded) {
           if (await resumeGoalForTab(tabId, 'quota')) {
-            notifyUser('Bri-Web-Agent 已自动唤醒', '额度已重置，正在继续执行剩余任务。');
+            notifyUser('Bri Web Agent 已自动唤醒', '额度已重置，正在继续执行剩余任务。');
           }
         } else {
           // Another pool may still be exhausted (e.g. 5h refreshed but weekly not): sleep until its

@@ -56,9 +56,9 @@ pnpm format && pnpm lint && pnpm typecheck && pnpm test && pnpm build:all
 
 1. **Config Precedence**: `goalSpec (frozen when Goal starts) > tabOverrides (per-tab Mode panel) > global config`.
    - `waitForSubagents` is strictly **global** (lives in the Multi-Agent card in `ModePanel.vue`, intentionally excluded from `GOAL_SCOPED_CONFIG_KEYS`, `TAB_MODE_OVERRIDE_KEYS`, and `WORKFLOW_PRESETS`).
-   - `enabledSkillIds` is in `TAB_MODE_OVERRIDE_KEYS` (per-tab overridable) and intentionally excluded from `GOAL_SCOPED_CONFIG_KEYS` and `WORKFLOW_PRESETS`; active Goals freeze resolved Skill contents into `session.skillSnapshot`, attach them once via `skillsDelivered`, and reset `skillsDelivered` on context handoff.
+   - `enabledSkillIds` is in `TAB_MODE_OVERRIDE_KEYS` (per-tab overridable) and intentionally excluded from `GOAL_SCOPED_CONFIG_KEYS` and `WORKFLOW_PRESETS`; active Goals freeze resolved Skill contents into `session.skillSnapshot`, attach them once via `skillsDelivered`, and reset `skillsDelivered` on context handoff. `hideSkillNames` is strictly global (not tab-overridable or Goal-frozen).
 2. **Task-Mode-Only Features**:
-   - `@MCP` auto-attach / auto-pick and `/` slash commands (`slash-menu.ts` & send interception) must stay gated on `isInTaskMode()`.
+   - `@MCP` auto-attach / auto-pick and mode `/` slash commands (`/plan`, `/multi`, `/verify`, `/goal`) must stay gated on `isInTaskMode()`; `/skill:` menu/parsing and panel Skill attachment work in both Task Mode and chat mode (skipped while a Goal is active).
    - Goal start attempts to auto-switch to Task Mode and warns/pauses on non-Task-Mode chats when `taskModeOnly` is enabled.
 3. **Mode Trigger Rules**:
    - On non-Goal manual sends, **Plan mode** is strictly command-triggered (`/plan`), never auto-triggered by a toggle.

@@ -143,6 +143,7 @@ export function installSlashCommandMenu(
   shadow.appendChild(menuEl);
 
   let currentMatch: SlashAutocompleteMatch | null = null;
+  let currentTaskMode = false;
   let flatEntries: MenuEntry[] = [];
   let activeIndex = 0;
 
@@ -220,7 +221,7 @@ export function installSlashCommandMenu(
     const head = document.createElement('div');
     head.className = 'gwa-slash-head';
     const headTitle = document.createElement('span');
-    headTitle.textContent = '任务模式斜杠命令';
+    headTitle.textContent = currentTaskMode ? '任务模式斜杠命令' : 'Skill 命令';
     const headHint = document.createElement('span');
     headHint.textContent = '↑↓ 选择 · Tab/Enter 上屏';
     head.appendChild(headTitle);
@@ -269,10 +270,7 @@ export function installSlashCommandMenu(
   }
 
   function refresh() {
-    if (!isInTaskMode()) {
-      close();
-      return;
-    }
+    const taskMode = isInTaskMode();
     const editor = getEditorElement();
     if (!editor) {
       close();
@@ -284,11 +282,12 @@ export function installSlashCommandMenu(
       editor instanceof HTMLTextAreaElement || editor instanceof HTMLInputElement
         ? editor.value || ''
         : (editor.innerText || editor.textContent || '').replace(/\u200B/g, '').replace(/\n$/, '');
-    const m = matchSlashAutocomplete(fullRaw || raw, getSkills());
+    const m = matchSlashAutocomplete(fullRaw || raw, getSkills(), { skillsOnly: !taskMode });
     if (!m) {
       close();
       return;
     }
+    currentTaskMode = taskMode;
     currentMatch = m;
     flatEntries = [
       ...m.items.map((def): MenuEntry => ({ kind: 'command', def })),

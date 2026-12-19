@@ -15,6 +15,7 @@ import { parseLeadingSlashCommands, slashCommandsToOverrides } from '../core/sla
 import {
   buildSkillInstructionBlock,
   getSkillLibrary,
+  hasSkillBlock,
   mergeSkillIds,
   resolveSkills,
 } from '../core/skills';
@@ -1026,9 +1027,9 @@ export function installGlobalSendInterceptor(
     if (!rawText) return;
 
     const inTaskMode = isInTaskMode();
-    const parsedSlash = inTaskMode
-      ? parseLeadingSlashCommands(rawText, getSkillLibrary(cfg.customSkills))
-      : { commands: [], skillIds: [], body: rawText, hasCommands: false };
+    const parsedSlash = parseLeadingSlashCommands(rawText, getSkillLibrary(cfg.customSkills), {
+      skillsOnly: !inTaskMode,
+    });
 
     // /goal command in Task Mode: clear editor and launch Goal directly
     if (inTaskMode && parsedSlash.commands.includes('goal')) {
@@ -1088,12 +1089,13 @@ export function installGlobalSendInterceptor(
         : '';
 
     const skillBlock =
-      inTaskMode && !opts?.isGoalActive?.() && !effectiveText.includes('【已启用 Skill')
+      !opts?.isGoalActive?.() && !hasSkillBlock(effectiveText)
         ? buildSkillInstructionBlock(
             resolveSkills(
               mergeSkillIds(effectiveCfg.enabledSkillIds, parsedSlash.skillIds),
               effectiveCfg.customSkills
-            )
+            ),
+            { hideNames: Boolean(effectiveCfg.hideSkillNames) }
           )
         : '';
 

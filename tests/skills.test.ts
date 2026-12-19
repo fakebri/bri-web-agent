@@ -8,6 +8,7 @@ import {
   findNameConflict,
   findSkillByName,
   getSkillLibrary,
+  hasSkillBlock,
   mergeSkillIds,
   parseSkillFile,
   resolveSkills,
@@ -195,6 +196,21 @@ test('resolveSkills, mergeSkillIds, buildSkillInstructionBlock, uniqueSkillName,
   assert.match(multiBlock, /### vue-developer\n1\. 使用 script setup。/);
   assert.match(multiBlock, /### 故障排查\n1\. 确认触发条件和复现步骤。/);
   assert.equal(buildSkillInstructionBlock([]), '');
+
+  const hiddenSingle = buildSkillInstructionBlock([resolved[0]], { hideNames: true });
+  assert.equal(hiddenSingle, '【附加工作指令】\n1. 使用 script setup。');
+  assert.ok(!hiddenSingle.includes('vue-developer'));
+
+  const hiddenMulti = buildSkillInstructionBlock(resolved, { hideNames: true });
+  assert.match(hiddenMulti, /^【附加工作指令】\n请按顺序遵循以下指令：/);
+  assert.match(hiddenMulti, /### 指令 1\n1\. 使用 script setup。/);
+  assert.match(hiddenMulti, /### 指令 2\n1\. 确认触发条件和复现步骤。/);
+  assert.ok(!hiddenMulti.includes('vue-developer'));
+  assert.ok(!hiddenMulti.includes('故障排查'));
+
+  assert.equal(hasSkillBlock(singleBlock), true);
+  assert.equal(hasSkillBlock(hiddenSingle), true);
+  assert.equal(hasSkillBlock('普通消息'), false);
 
   assert.equal(uniqueSkillName('vue-developer', custom), 'vue-developer-2');
   assert.equal(uniqueSkillName('代码审查', custom), '代码审查-2');

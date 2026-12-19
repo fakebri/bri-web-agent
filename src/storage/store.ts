@@ -92,6 +92,7 @@ export async function loadConfig(): Promise<AgentConfig> {
   merged.enabledSkillIds = Array.isArray(merged.enabledSkillIds)
     ? merged.enabledSkillIds.filter((id): id is string => typeof id === 'string')
     : [];
+  merged.hideSkillNames = Boolean(merged.hideSkillNames);
 
   if (migrated) {
     try {

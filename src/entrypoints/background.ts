@@ -1401,11 +1401,15 @@ export default defineBackground(() => {
         );
       }
       if (!takeover)
-        s.pendingSend = attachGoalSkills(s, {
-          kind: 'start',
-          text: buildStartPrompt(c),
-          label: initial ? '发送初始目标' : '接管并发送首轮',
-        });
+        s.pendingSend = attachGoalSkills(
+          s,
+          {
+            kind: 'start',
+            text: buildStartPrompt(c),
+            label: initial ? '发送初始目标' : '接管并发送首轮',
+          },
+          Boolean(config.hideSkillNames)
+        );
       syncTabStateToContent(s);
       broadcastSnapshot(true, true);
       if (!obs.isTaskMode) {

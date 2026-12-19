@@ -195,3 +195,33 @@ test('matchSlashAutocomplete: filters skills via /sk, /skill:query, Chinese pref
   assert.ok(!chained.skills.some((s) => s.id === 'builtin:code-review'));
   assert.equal(chained.skills.length, TEST_SKILLS.length - 1);
 });
+
+test('skillsOnly mode (chat mode): parses and autocompletes skills only, ignores mode commands', () => {
+  assert.deepEqual(
+    parseLeadingSlashCommands('/plan /skill:代码审查 x', TEST_SKILLS, { skillsOnly: true }),
+    {
+      commands: [],
+      skillIds: [],
+      body: '/plan /skill:代码审查 x',
+      hasCommands: false,
+    }
+  );
+
+  assert.deepEqual(
+    parseLeadingSlashCommands('/skill:代码审查 /plan x', TEST_SKILLS, { skillsOnly: true }),
+    {
+      commands: [],
+      skillIds: ['builtin:code-review'],
+      body: '/plan x',
+      hasCommands: true,
+    }
+  );
+
+  const root = matchSlashAutocomplete('/', TEST_SKILLS, { skillsOnly: true });
+  assert.ok(root);
+  assert.equal(root.items.length, 0);
+  assert.equal(root.skills.length, TEST_SKILLS.length);
+
+  assert.equal(matchSlashAutocomplete('/plan /', TEST_SKILLS, { skillsOnly: true }), null);
+  assert.equal(matchSlashAutocomplete('/p', [], { skillsOnly: true }), null);
+});

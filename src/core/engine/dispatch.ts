@@ -9,10 +9,11 @@ import {
 
 export function attachGoalSkills(
   s: Pick<TabSessionState, 'skillSnapshot' | 'skillsDelivered'>,
-  send: PendingSend
+  send: PendingSend,
+  hideNames = false
 ): PendingSend {
   if (!s.skillSnapshot?.length || s.skillsDelivered || send.skillSuffixLen) return send;
-  const block = buildSkillInstructionBlock(s.skillSnapshot);
+  const block = buildSkillInstructionBlock(s.skillSnapshot, { hideNames });
   if (!block) return send;
   const suffix = `\n\n${block}`;
   return {
@@ -53,7 +54,7 @@ export function chooseSend(s: TabSessionState, c: AgentConfig): PendingSend {
       break;
     }
   }
-  return attachGoalSkills(s, next);
+  return attachGoalSkills(s, next, Boolean(c.hideSkillNames));
 }
 
 // Only commit a send after the editor confirms it. A newer steering edit wins.

@@ -383,6 +383,23 @@ function confirmImport() {
 
       <!-- Expanded Management Area -->
       <div v-if="manageOpen" class="orch-tpl-manager">
+        <div class="inset-row" style="padding: 2px 0 4px">
+          <div class="setting-info">
+            <span class="setting-label">发送时隐藏名称</span>
+            <span class="setting-desc">消息中只附加指令正文</span>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            class="ios-switch"
+            :aria-checked="Boolean(globalConfig.hideSkillNames)"
+            aria-label="发送时隐藏名称"
+            @click="emit('updateGlobal', { hideSkillNames: !globalConfig.hideSkillNames })"
+          >
+            <span class="ios-switch-thumb" />
+          </button>
+        </div>
+
         <div class="orch-tpl-actions" style="justify-content: flex-start; gap: 6px; margin-top: 0">
           <button
             type="button"

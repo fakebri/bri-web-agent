@@ -229,13 +229,29 @@ export function snapshotSkills(skills: readonly Skill[]): SkillSnapshot[] {
   }));
 }
 
+export const SKILL_BLOCK_MARKERS = ['【已启用 Skill', '【附加工作指令】'] as const;
+
+export function hasSkillBlock(text: string): boolean {
+  const s = text || '';
+  return SKILL_BLOCK_MARKERS.some((marker) => s.includes(marker));
+}
+
 export function buildSkillInstructionBlock(
-  skills: readonly Pick<Skill, 'name' | 'instructions'>[]
+  skills: readonly Pick<Skill, 'name' | 'instructions'>[],
+  opts: { hideNames?: boolean } = {}
 ): string {
   const valid = skills
     .map((s) => ({ name: s.name.trim(), instructions: s.instructions.trim() }))
     .filter((s) => s.name && s.instructions);
   if (valid.length === 0) return '';
+  if (opts.hideNames) {
+    if (valid.length === 1) {
+      return `【附加工作指令】\n${valid[0].instructions}`;
+    }
+    const header = '【附加工作指令】\n请按顺序遵循以下指令：';
+    const sections = valid.map((s, idx) => `### 指令 ${idx + 1}\n${s.instructions}`);
+    return `${header}\n\n${sections.join('\n\n')}`;
+  }
   if (valid.length === 1) {
     return `【已启用 Skill：${valid[0].name}】\n${valid[0].instructions}`;
   }

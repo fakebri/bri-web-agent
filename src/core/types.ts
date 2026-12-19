@@ -118,6 +118,7 @@ export interface AgentConfig {
   subagentTemplates: SubagentTemplate[];
   customSkills: Skill[];
   enabledSkillIds: string[];
+  hideSkillNames: boolean;
   stepEveryNRounds: number; // 0 = disabled
   desktopNotify: boolean;
 
@@ -598,6 +599,7 @@ export const DEFAULT_CONFIG: AgentConfig = {
   subagentTemplates: DEFAULT_SUBAGENT_TEMPLATES.map((t) => ({ ...t })),
   customSkills: [],
   enabledSkillIds: [],
+  hideSkillNames: false,
   stepEveryNRounds: 0,
   desktopNotify: true,
 

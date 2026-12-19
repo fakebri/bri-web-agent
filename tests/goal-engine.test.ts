@@ -350,4 +350,24 @@ describe('goal-engine: context handoff', () => {
     confirmSend(s, resumed);
     assert.equal(s.skillsDelivered, true);
   });
+
+  it('dispatch hides skill names when hideSkillNames is enabled', () => {
+    const c = cfg({ hideSkillNames: true });
+    const s = session({
+      skillSnapshot: [
+        { id: 'builtin:code-review', name: '代码审查', instructions: '1. 审查 diff' },
+      ],
+      skillsDelivered: false,
+      steeringQueue: '继续检查',
+    });
+
+    const first = chooseSend(s, c);
+    assert.equal(first.kind, 'steering');
+    assert.match(first.text, /【附加工作指令】\n1\. 审查 diff$/);
+    assert.ok(!first.text.includes('代码审查'));
+
+    confirmSend(s, first);
+    assert.equal(s.steeringQueue, '');
+    assert.equal(s.skillsDelivered, true);
+  });
 });

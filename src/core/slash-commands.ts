@@ -61,13 +61,19 @@ export interface ParsedSlashCommands {
 
 const SKILL_PREFIX = '/skill:';
 
+export interface SlashParseOptions {
+  skillsOnly?: boolean;
+}
+
 /**
  * Parses one or more recognized leading `/command` or `/skill:<name>` tokens at the start of a prompt.
  * Unrecognized `/tokens` (like file paths `/usr/bin` or unknown `/skill:xxx`) are left untouched in `body`.
+ * When `skillsOnly` is true (chat mode), mode commands like `/plan` are ignored and left verbatim.
  */
 export function parseLeadingSlashCommands(
   rawText: string,
-  skills: readonly SkillLike[] = []
+  skills: readonly SkillLike[] = [],
+  opts: SlashParseOptions = {}
 ): ParsedSlashCommands {
   const trimmed = (rawText || '').trim();
   if (!trimmed.startsWith('/')) {
@@ -97,6 +103,8 @@ export function parseLeadingSlashCommands(
       rest = (match[2] || '').trimStart();
       continue;
     }
+
+    if (opts.skillsOnly) break;
 
     const id = TOKEN_TO_ID.get(lowerToken);
     if (!id) break;
@@ -143,7 +151,8 @@ export interface SlashAutocompleteMatch {
  */
 export function matchSlashAutocomplete(
   rawText: string,
-  skills: readonly SkillLike[] = []
+  skills: readonly SkillLike[] = [],
+  opts: SlashParseOptions = {}
 ): SlashAutocompleteMatch | null {
   const text = (rawText || '').replace(/\u200B/g, '');
   if (!text.startsWith('/')) return null;
@@ -169,6 +178,8 @@ export function matchSlashAutocomplete(
       continue;
     }
 
+    if (opts.skillsOnly) return null;
+
     const id = TOKEN_TO_ID.get(lowerToken);
     if (!id) return null; // Unknown leading token like `/usr/bin foo` -> not a slash command
     used.add(id);
@@ -180,11 +191,13 @@ export function matchSlashAutocomplete(
   if (!rest.startsWith('/') || /\s/.test(rest)) return null;
 
   const query = rest.toLowerCase();
-  const items = SLASH_COMMANDS.filter((def) => {
-    if (used.has(def.id)) return false;
-    if (def.command.startsWith(query)) return true;
-    return def.aliases.some((a) => a.startsWith(query));
-  });
+  const items = opts.skillsOnly
+    ? []
+    : SLASH_COMMANDS.filter((def) => {
+        if (used.has(def.id)) return false;
+        if (def.command.startsWith(query)) return true;
+        return def.aliases.some((a) => a.startsWith(query));
+      });
 
   const matchedSkills = skills.filter((skill) => {
     if (usedSkills.has(skill.id)) return false;

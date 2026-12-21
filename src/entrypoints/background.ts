@@ -322,8 +322,6 @@ export default defineBackground(() => {
         void refreshUsageQuota();
         if (!IS_STORE_BUILD && getManifestVersion()) {
           void updateService?.checkForUpdates(false);
-        }
-        if (!IS_STORE_BUILD) {
           void syncRemoteSkills();
         }
 

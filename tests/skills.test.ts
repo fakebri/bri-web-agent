@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   BUILTIN_SKILLS,
+  REMOTE_SKILL_SOURCES,
   SKILL_FILE_MAX_BYTES,
   buildSkillInstructionBlock,
   decodeSkillFileBytes,
@@ -10,6 +11,8 @@ import {
   getSkillLibrary,
   hasSkillBlock,
   mergeSkillIds,
+  parseRemoteSkillBytes,
+  parseRemoteSkillTree,
   parseSkillFile,
   resolveSkills,
   sanitizeCustomSkills,
@@ -224,4 +227,63 @@ test('resolveSkills, mergeSkillIds, buildSkillInstructionBlock, uniqueSkillName,
   assert.equal(sanitized.length, 1);
   assert.equal(sanitized[0].builtin, false);
   assert.equal(getSkillLibrary(sanitized).length, BUILTIN_SKILLS.length + 1);
+});
+
+test('REMOTE_SKILL_SOURCES & parseRemoteSkillBytes: parses remote SKILL.md and sanitizes sourceUrl', () => {
+  const neonRift = REMOTE_SKILL_SOURCES.find((s) => s.id === 'remote:neon-rift');
+  assert.ok(neonRift);
+  assert.match(neonRift.url, /^https:\/\/raw\.githubusercontent\.com\//);
+
+  const valid = parseRemoteSkillBytes(
+    neonRift,
+    enc.encode('---\nname: neon-rift\ndescription: 自定义描述\n---\n\n[RIFT] 正文指令\n')
+  );
+  assert.ok('skill' in valid);
+  assert.equal(valid.skill.id, 'remote:neon-rift');
+  assert.equal(valid.skill.name, 'neon-rift');
+  assert.equal(valid.skill.description, '自定义描述');
+  assert.equal(valid.skill.instructions, '[RIFT] 正文指令');
+  assert.equal(valid.skill.builtin, false);
+  assert.equal(valid.skill.sourceUrl, neonRift.url);
+
+  const fallback = parseRemoteSkillBytes(neonRift, enc.encode('仅正文无 frontmatter'));
+  assert.ok('skill' in fallback);
+  assert.equal(fallback.skill.name, neonRift.name);
+  assert.equal(fallback.skill.description, neonRift.description);
+
+  const emptyBody = parseRemoteSkillBytes(neonRift, enc.encode('---\nname: x\n---\n   \n'));
+  assert.ok('error' in emptyBody);
+
+  const sanitized = sanitizeCustomSkills([
+    { ...valid.skill },
+    { id: 'c2', name: 'bad-url', instructions: 'body', sourceUrl: 'http://example.com/a.md' },
+  ]);
+  assert.equal(sanitized[0].sourceUrl, neonRift.url);
+  assert.equal(sanitized[1].sourceUrl, undefined);
+});
+
+test('parseRemoteSkillTree: discovers SKILL.md blobs, rejects unsafe paths, and deduplicates', () => {
+  const discovered = parseRemoteSkillTree({
+    tree: [
+      { type: 'tree', path: 'grilling' },
+      { type: 'blob', path: 'README.md' },
+      { type: 'blob', path: 'SKILL.md' },
+      { type: 'blob', path: '../escape/SKILL.md' },
+      { type: 'blob', path: 'grilling/SKILL.md' },
+      { type: 'blob', path: 'unsafe/neon-rift/SKILL.md' },
+      { type: 'blob', path: 'dup/GRILLING/SKILL.md' },
+    ],
+  });
+  assert.equal(discovered.length, 2);
+  assert.equal(discovered[0].id, 'remote:grilling');
+  assert.equal(
+    discovered[0].url,
+    'https://raw.githubusercontent.com/fakebri/gemini-web-skills/main/grilling/SKILL.md'
+  );
+  assert.equal(discovered[1].id, 'remote:neon-rift');
+  assert.equal(
+    discovered[1].url,
+    'https://raw.githubusercontent.com/fakebri/gemini-web-skills/main/unsafe/neon-rift/SKILL.md'
+  );
+  assert.deepEqual(parseRemoteSkillTree(null), []);
 });

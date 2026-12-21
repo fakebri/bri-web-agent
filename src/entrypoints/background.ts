@@ -48,7 +48,16 @@ import {
   confirmSend,
   hasQuotaEvidence,
 } from '../core/engine/dispatch';
-import { mergeSkillIds, resolveSkills, snapshotSkills } from '../core/skills';
+import {
+  REMOTE_SKILL_REFRESH_INTERVAL_MS,
+  REMOTE_SKILL_SOURCES,
+  REMOTE_SKILL_TREE_URL,
+  mergeSkillIds,
+  parseRemoteSkillBytes,
+  parseRemoteSkillTree,
+  resolveSkills,
+  snapshotSkills,
+} from '../core/skills';
 import { enqueueGoal, moveGoal, removeGoal } from '../core/goal-queue';
 import { createSnapshotHub } from '../background/snapshot-hub';
 import { createUsageService } from '../background/usage-service';
@@ -65,6 +74,7 @@ import {
   loadConfig,
   loadGoalQueue,
   loadModelLockPref,
+  loadRemoteSkillSyncState,
   loadRuntimeSessions,
   loadThinkingPref,
   loadUpdateCache,
@@ -77,6 +87,7 @@ import {
   saveConfig,
   saveGoalQueue,
   saveModelLockPref,
+  saveRemoteSkillSyncState,
   saveRuntimeSessions,
   saveThinkingPref,
   saveUpdateCache,
@@ -312,11 +323,99 @@ export default defineBackground(() => {
         if (!IS_STORE_BUILD && getManifestVersion()) {
           void updateService?.checkForUpdates(false);
         }
+        if (!IS_STORE_BUILD) {
+          void syncRemoteSkills();
+        }
 
         await refreshActiveTab();
       })();
     }
     return initPromise;
+  }
+
+  async function syncRemoteSkills(): Promise<void> {
+    if (IS_STORE_BUILD) return;
+    if (typeof globalThis.fetch !== 'function') return;
+    const syncState = await loadRemoteSkillSyncState();
+    const now = Date.now();
+    const lastTreeSync = syncState.__tree__ ?? 0;
+    if (lastTreeSync > 0 && now - lastTreeSync < REMOTE_SKILL_REFRESH_INTERVAL_MS) return;
+
+    let sources = [...REMOTE_SKILL_SOURCES];
+    const treeController = new AbortController();
+    const treeTimer = setTimeout(() => treeController.abort(), 8_000);
+    try {
+      const treeRes = await fetch(REMOTE_SKILL_TREE_URL, {
+        method: 'GET',
+        cache: 'no-store',
+        signal: treeController.signal,
+      });
+      if (treeRes.ok) {
+        const discovered = parseRemoteSkillTree(await treeRes.json());
+        if (discovered.length > 0) sources = discovered;
+      }
+    } catch {
+      // Fall back to known REMOTE_SKILL_SOURCES when tree API is unreachable
+    } finally {
+      clearTimeout(treeTimer);
+    }
+
+    let syncChanged = false;
+    let configChanged = false;
+    let nextCustom = [...config.customSkills];
+
+    for (const source of sources) {
+      const lastSync = syncState[source.id] ?? 0;
+      if (lastSync > 0 && now - lastSync < REMOTE_SKILL_REFRESH_INTERVAL_MS) continue;
+      const existingIdx = nextCustom.findIndex((s) => s.id === source.id);
+      if (lastSync > 0 && existingIdx === -1) continue;
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8_000);
+      try {
+        const res = await fetch(source.url, {
+          method: 'GET',
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        if (!res.ok) continue;
+        const parsed = parseRemoteSkillBytes(source, new Uint8Array(await res.arrayBuffer()));
+        if ('error' in parsed) continue;
+        const nextSkill = parsed.skill;
+        const idx = nextCustom.findIndex((s) => s.id === source.id);
+        if (idx === -1) {
+          nextCustom = [...nextCustom, nextSkill];
+          configChanged = true;
+        } else {
+          const prev = nextCustom[idx];
+          if (
+            prev.name !== nextSkill.name ||
+            prev.description !== nextSkill.description ||
+            prev.instructions !== nextSkill.instructions ||
+            prev.sourceUrl !== nextSkill.sourceUrl
+          ) {
+            nextCustom = nextCustom.map((s, i) => (i === idx ? nextSkill : s));
+            configChanged = true;
+          }
+        }
+        syncState[source.id] = Date.now();
+        syncChanged = true;
+      } catch {
+        // Keep cached skill on network/timeout failure
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    if (syncChanged) {
+      syncState.__tree__ = Date.now();
+      await saveRemoteSkillSyncState(syncState);
+    }
+    if (configChanged) {
+      config = { ...config, customSkills: nextCustom };
+      await saveConfig(config);
+      broadcastSnapshot(false);
+    }
   }
 
   function scheduleUsageAlarm() {

@@ -80,6 +80,7 @@ export interface Skill {
   instructions: string;
   builtin?: boolean;
   aliases?: string[];
+  sourceUrl?: string;
 }
 
 export interface SkillSnapshot {

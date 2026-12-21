@@ -1,18 +1,25 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import type { AgentConfig, Skill } from '../core/types';
+import { IS_STORE_BUILD } from '../core/build-flags';
 import {
   BUILTIN_SKILLS,
+  REMOTE_SKILL_RAW_BASE,
+  REMOTE_SKILL_SOURCES,
+  REMOTE_SKILL_TREE_URL,
   createSkillId,
   decodeSkillFileBytes,
   findNameConflict,
   getSkillLibrary,
+  parseRemoteSkillBytes,
+  parseRemoteSkillTree,
   parseSkillFile,
   sanitizeCustomSkills,
   serializeSkillMarkdown,
   skillExportFileName,
   uniqueSkillName,
   validateSkillDraft,
+  type RemoteSkillSource,
 } from '../core/skills';
 
 const props = defineProps<{
@@ -52,6 +59,125 @@ const draftError = ref<string | null>(null);
 const fileInput = ref<HTMLInputElement | null>(null);
 const importItems = ref<ImportPreviewItem[]>([]);
 const importError = ref<string | null>(null);
+
+const remoteSyncingId = ref<string | null>(null);
+const remoteRepoRefreshing = ref(false);
+const remoteRepoError = ref<string | null>(null);
+const remoteErrorById = ref<Record<string, string>>({});
+const discoveredRemoteSources = ref<RemoteSkillSource[]>([...REMOTE_SKILL_SOURCES]);
+
+const remoteSources = computed(() => {
+  if (IS_STORE_BUILD) return [];
+  const byId = new Map<string, RemoteSkillSource>();
+  for (const s of discoveredRemoteSources.value) byId.set(s.id, s);
+  for (const c of customSkills.value) {
+    if (c.sourceUrl && c.sourceUrl.startsWith(REMOTE_SKILL_RAW_BASE) && !byId.has(c.id)) {
+      byId.set(c.id, {
+        id: c.id,
+        name: c.name,
+        description: c.description,
+        url: c.sourceUrl,
+      });
+    }
+  }
+  return Array.from(byId.values());
+});
+
+const filteredRemote = computed(() =>
+  remoteSources.value.filter(
+    (s) =>
+      !normalizedQuery.value ||
+      s.name.toLowerCase().includes(normalizedQuery.value) ||
+      s.description.toLowerCase().includes(normalizedQuery.value)
+  )
+);
+
+function isRemoteInstalled(id: string): boolean {
+  return customSkills.value.some((s) => s.id === id);
+}
+
+async function fetchOneRemoteSkill(source: RemoteSkillSource): Promise<Skill | string> {
+  const res = await fetch(source.url, { method: 'GET', cache: 'no-store' });
+  if (!res.ok) return `获取失败（HTTP ${res.status}）`;
+  const parsed = parseRemoteSkillBytes(source, new Uint8Array(await res.arrayBuffer()));
+  if ('error' in parsed) return parsed.error;
+  return parsed.skill;
+}
+
+async function fetchRemoteSkill(source: RemoteSkillSource) {
+  if (remoteSyncingId.value || remoteRepoRefreshing.value) return;
+  remoteSyncingId.value = source.id;
+  remoteErrorById.value = { ...remoteErrorById.value, [source.id]: '' };
+  try {
+    const result = await fetchOneRemoteSkill(source);
+    if (typeof result === 'string') {
+      remoteErrorById.value = { ...remoteErrorById.value, [source.id]: result };
+      return;
+    }
+    const idx = customSkills.value.findIndex((s) => s.id === source.id);
+    const nextCustom =
+      idx === -1
+        ? [...customSkills.value, result]
+        : customSkills.value.map((s, i) => (i === idx ? result : s));
+    emit('updateGlobal', { customSkills: nextCustom });
+  } catch {
+    remoteErrorById.value = { ...remoteErrorById.value, [source.id]: '获取失败：网络异常' };
+  } finally {
+    remoteSyncingId.value = null;
+  }
+}
+
+async function refreshRemoteRepo() {
+  if (remoteRepoRefreshing.value || remoteSyncingId.value) return;
+  remoteRepoRefreshing.value = true;
+  remoteRepoError.value = null;
+  try {
+    let sources = remoteSources.value;
+    const treeRes = await fetch(REMOTE_SKILL_TREE_URL, { method: 'GET', cache: 'no-store' });
+    if (!treeRes.ok) {
+      remoteRepoError.value = `刷新仓库失败（HTTP ${treeRes.status}）`;
+      return;
+    }
+    const discovered = parseRemoteSkillTree(await treeRes.json());
+    if (discovered.length === 0) {
+      remoteRepoError.value = '仓库中未发现 Skill';
+      return;
+    }
+    discoveredRemoteSources.value = discovered;
+    sources = discovered;
+
+    let nextCustom = [...customSkills.value];
+    const nextErrors: Record<string, string> = {};
+    let changed = false;
+    for (const source of sources) {
+      try {
+        const result = await fetchOneRemoteSkill(source);
+        if (typeof result === 'string') {
+          nextErrors[source.id] = result;
+          continue;
+        }
+        const idx = nextCustom.findIndex((s) => s.id === source.id);
+        if (idx === -1) {
+          nextCustom = [...nextCustom, result];
+          changed = true;
+        } else {
+          nextCustom = nextCustom.map((s, i) => (i === idx ? result : s));
+          changed = true;
+        }
+      } catch {
+        nextErrors[source.id] = '获取失败：网络异常';
+      }
+    }
+    remoteErrorById.value = nextErrors;
+    if (changed) {
+      emit('updateGlobal', { customSkills: nextCustom });
+    }
+  } catch {
+    remoteRepoError.value = '刷新仓库失败：网络异常';
+  } finally {
+    remoteRepoRefreshing.value = false;
+  }
+}
 
 const customSkills = computed<Skill[]>(() => sanitizeCustomSkills(props.globalConfig.customSkills));
 const allSkills = computed<Skill[]>(() => getSkillLibrary(customSkills.value));
@@ -665,8 +791,73 @@ function confirmImport() {
           </div>
         </template>
 
+        <!-- Remote GitHub Skills Group -->
+        <template v-if="remoteSources.length > 0">
+          <div
+            class="skill-group-label"
+            style="display: flex; align-items: center; justify-content: space-between"
+          >
+            <span>GitHub 远程</span>
+            <button
+              type="button"
+              class="text-action-btn"
+              style="font-size: 10.5px"
+              :disabled="remoteRepoRefreshing"
+              @click="refreshRemoteRepo"
+            >
+              {{ remoteRepoRefreshing ? '刷新中…' : '↻ 刷新仓库' }}
+            </button>
+          </div>
+          <div v-if="remoteRepoError" class="skill-err" style="padding: 0 2px 4px">
+            {{ remoteRepoError }}
+          </div>
+          <div v-for="source in filteredRemote" :key="source.id" class="orch-tpl-item">
+            <div class="orch-tpl-head" style="cursor: default">
+              <div style="display: flex; align-items: center; gap: 6px; min-width: 0">
+                <span style="font-size: 12px; font-weight: 600; flex-shrink: 0">{{
+                  source.name
+                }}</span>
+                <span
+                  style="
+                    font-size: 11px;
+                    color: var(--muted);
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                    white-space: nowrap;
+                  "
+                  :title="source.description"
+                >
+                  {{ source.description }}
+                </span>
+              </div>
+              <button
+                type="button"
+                class="text-action-btn"
+                style="flex-shrink: 0"
+                :disabled="remoteSyncingId === source.id || remoteRepoRefreshing"
+                @click="fetchRemoteSkill(source)"
+              >
+                {{
+                  remoteSyncingId === source.id
+                    ? '拉取中…'
+                    : isRemoteInstalled(source.id)
+                      ? '更新'
+                      : '获取'
+                }}
+              </button>
+            </div>
+            <div v-if="remoteErrorById[source.id]" class="skill-err" style="padding: 0 10px 6px">
+              {{ remoteErrorById[source.id] }}
+            </div>
+          </div>
+        </template>
+
         <div
-          v-if="filteredCustom.length === 0 && filteredBuiltin.length === 0"
+          v-if="
+            filteredCustom.length === 0 &&
+            filteredBuiltin.length === 0 &&
+            filteredRemote.length === 0
+          "
           class="orch-hint"
           style="text-align: center; padding: 6px 0"
         >

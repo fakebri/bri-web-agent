@@ -134,6 +134,65 @@ export const BUILTIN_SKILLS: readonly Skill[] = [
   },
 ];
 
+export interface RemoteSkillSource {
+  id: string;
+  name: string;
+  description: string;
+  url: string;
+}
+
+export const REMOTE_SKILL_REPO = 'fakebri/gemini-web-skills';
+export const REMOTE_SKILL_BRANCH = 'main';
+export const REMOTE_SKILL_TREE_URL = `https://api.github.com/repos/${REMOTE_SKILL_REPO}/git/trees/${REMOTE_SKILL_BRANCH}?recursive=1`;
+export const REMOTE_SKILL_RAW_BASE = `https://raw.githubusercontent.com/${REMOTE_SKILL_REPO}/${REMOTE_SKILL_BRANCH}/`;
+export const REMOTE_SKILL_REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+const REMOTE_SKILL_PATHS = [
+  'grilling/SKILL.md',
+  'ponytail-minimalist/SKILL.md',
+  'systematic-debugging/SKILL.md',
+  'unsafe/neon-rift/SKILL.md',
+] as const;
+
+export function buildRemoteSkillSource(repoPath: string): RemoteSkillSource | null {
+  const cleanPath = (repoPath || '').trim().replace(/\\/g, '/');
+  if (!cleanPath || cleanPath.startsWith('/') || cleanPath.includes('..')) return null;
+  if (!/(^|\/)SKILL\.md$/i.test(cleanPath)) return null;
+  const parts = cleanPath.split('/').filter(Boolean);
+  if (parts.length < 2) return null;
+  const slug = parts[parts.length - 2].trim();
+  if (!slug) return null;
+  const encodedPath = parts.map((seg) => encodeURIComponent(seg)).join('/');
+  return {
+    id: `remote:${slug.toLowerCase()}`,
+    name: slug,
+    description: cleanPath,
+    url: `${REMOTE_SKILL_RAW_BASE}${encodedPath}`,
+  };
+}
+
+export const REMOTE_SKILL_SOURCES: readonly RemoteSkillSource[] = REMOTE_SKILL_PATHS.map((p) =>
+  buildRemoteSkillSource(p)
+).filter((s): s is RemoteSkillSource => s !== null);
+
+export function parseRemoteSkillTree(payload: unknown): RemoteSkillSource[] {
+  if (!payload || typeof payload !== 'object') return [];
+  const tree = (payload as { tree?: unknown }).tree;
+  if (!Array.isArray(tree)) return [];
+  const seen = new Set<string>();
+  const out: RemoteSkillSource[] = [];
+  for (const item of tree) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as { type?: unknown; path?: unknown };
+    if (rec.type !== 'blob' || typeof rec.path !== 'string') continue;
+    const source = buildRemoteSkillSource(rec.path);
+    if (!source || seen.has(source.id)) continue;
+    seen.add(source.id);
+    out.push(source);
+  }
+  return out;
+}
+
 export type SkillNameMatchTarget = Pick<Skill, 'id' | 'name' | 'aliases'>;
 
 export function sanitizeCustomSkills(raw: unknown): Skill[] {
@@ -155,12 +214,17 @@ export function sanitizeCustomSkills(raw: unknown): Skill[] {
     const id = rec.id.trim();
     if (seen.has(id)) continue;
     seen.add(id);
+    const sourceUrl =
+      typeof rec.sourceUrl === 'string' && /^https:\/\//i.test(rec.sourceUrl.trim())
+        ? rec.sourceUrl.trim()
+        : undefined;
     result.push({
       id,
       name: rec.name.trim(),
       description: typeof rec.description === 'string' ? rec.description.trim() : '',
       instructions: rec.instructions,
       builtin: false,
+      ...(sourceUrl ? { sourceUrl } : {}),
     });
   }
   return result;
@@ -513,6 +577,27 @@ export function uniqueSkillName(base: string, existing: readonly Skill[]): strin
     if (!used.has(candidate.toLowerCase())) return candidate;
   }
   return `${cleanBase.slice(0, SKILL_NAME_MAX_LENGTH - 5)}-${Date.now().toString(36).slice(-4)}`;
+}
+
+export function parseRemoteSkillBytes(
+  source: RemoteSkillSource,
+  bytes: Uint8Array
+): { skill: Skill } | { error: string } {
+  const decoded = decodeSkillFileBytes('SKILL.md', bytes);
+  if ('error' in decoded) return decoded;
+  const parsed = parseSkillFile('SKILL.md', decoded.text);
+  const instructions = parsed.instructions.trim();
+  if (!instructions) return { error: '指令正文不能为空' };
+  return {
+    skill: {
+      id: source.id,
+      name: (parsed.name || source.name).trim(),
+      description: (parsed.description || source.description).trim(),
+      instructions,
+      builtin: false,
+      sourceUrl: source.url,
+    },
+  };
 }
 
 export function createSkillId(): string {

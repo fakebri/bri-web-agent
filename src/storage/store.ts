@@ -24,6 +24,7 @@ const KEY_RUNTIME_SESSIONS = 'gwa_runtime_sessions_v1';
 const KEY_AVAILABLE_MCPS = 'gwa_available_mcps_v1';
 const KEY_GOAL_QUEUE = 'gwa_goal_queue_v1';
 const KEY_UPDATE_CACHE = 'gwa_update_state_v1';
+const KEY_REMOTE_SKILL_SYNC = 'gwa_remote_skill_sync_v1';
 
 export const CURRENT_CONFIG_SCHEMA_VERSION = 3;
 export const DEFAULT_QUERY_SIGNATURE = '2/5lDNmBrHIZkSoin7wYb4bP/STTnKMgWgTsrorauoKeg=';
@@ -299,5 +300,28 @@ export async function loadUpdateCache(): Promise<PersistedUpdateCache | null> {
 export async function saveUpdateCache(cache: PersistedUpdateCache): Promise<void> {
   try {
     await chrome.storage.local.set({ [KEY_UPDATE_CACHE]: cache });
+  } catch {}
+}
+
+export async function loadRemoteSkillSyncState(): Promise<Record<string, number>> {
+  try {
+    const res = await chrome.storage.local.get(KEY_REMOTE_SKILL_SYNC);
+    const raw = res[KEY_REMOTE_SKILL_SYNC];
+    if (!raw || typeof raw !== 'object') return {};
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+        out[k] = v;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export async function saveRemoteSkillSyncState(state: Record<string, number>): Promise<void> {
+  try {
+    await chrome.storage.local.set({ [KEY_REMOTE_SKILL_SYNC]: state });
   } catch {}
 }

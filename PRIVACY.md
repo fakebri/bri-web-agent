@@ -15,6 +15,7 @@ Bri Web Agent is an unofficial browser extension that adds local workflow automa
   - `https://gemini.google.com/*`：仅在你已登录的 Gemini 会话内读取页面状态、额度查询与执行用户主动触发的指令。
   - `https://www.gstatic.com/*`：仅在额度查询签名失效时，只读拉取静态前端资源文本以正则匹配最新的查询签名（**不执行任何远程脚本**）。
   - `https://api.github.com/repos/fakebri/bri-web-agent/releases/latest`：**仅限 GitHub 手动下载版**用于检查新版本；商店构建版（`STORE_BUILD=1`）已完全移除此请求。
+  - `https://api.github.com/repos/fakebri/gemini-web-skills/git/trees/main?recursive=1` 与 `https://raw.githubusercontent.com/fakebri/gemini-web-skills/main/*`：**仅限 GitHub 手动下载版**用于动态发现并同步仓库内的 `SKILL.md` 预设文本（**不执行任何远程脚本**）；商店构建版（`STORE_BUILD=1`）已完全移除此请求。
 - **权限说明**：
   - `storage`：在浏览器本地保存配置、Skill、队列与会话恢复状态。
   - `alarms`：定时刷新额度、超时巡检与额度重置后唤醒。
@@ -33,6 +34,7 @@ Bri Web Agent is an unofficial browser extension that adds local workflow automa
   - `https://gemini.google.com/*`: Interacts solely with your authenticated Gemini Web session to display status and run actions you initiate.
   - `https://www.gstatic.com/*`: Read-only static text fetch used only when rotating the quota query signature (`UsagePageQuery`). **No remote code is ever executed** (no `eval`, no `new Function`, no script injection).
   - `https://api.github.com/repos/fakebri/bri-web-agent/releases/latest`: Used **only** in direct GitHub Releases builds for update checks. Completely disabled and compiled out in store builds (`STORE_BUILD=1`).
+  - `https://api.github.com/repos/fakebri/gemini-web-skills/git/trees/main?recursive=1` and `https://raw.githubusercontent.com/fakebri/gemini-web-skills/main/*`: Used **only** in direct GitHub Releases builds to dynamically discover and sync `SKILL.md` texts from the repository (**no remote code is ever executed**). Completely disabled and compiled out in store builds (`STORE_BUILD=1`).
 - **Permissions**:
   - `storage`: Persist local settings, skills, queue, and session recovery state.
   - `alarms`: Periodic quota refresh, stall watchdog ticks, and quota-reset wake-up.

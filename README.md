@@ -1,10 +1,14 @@
 # Bri Web Agent
 
+[![GitHub stars](https://img.shields.io/github/stars/fakebri/bri-web-agent?style=social)](https://github.com/fakebri/bri-web-agent)
+
 给 Gemini 网页版（`gemini.google.com`）用的浏览器扩展，支持 **Chrome / Edge / Firefox**。
 
 把多轮 Goal 自动续跑、斜杠命令、多智能体编排、额度监控、MCP 审批风控和任务模式思考等级解锁整合进一个小巧的浮窗和侧边栏里。
 
 > 推荐配合 [Desktop Commander Remote MCP](https://desktopcommander.app/help/getting-started/connect-to-gemini) 使用，以使用网页版额度实现近似本机 Agent 的能力。
+>
+> 推荐 Skill：[gemini-web-skills](https://github.com/fakebri/gemini-web-skills)
 
 ## 界面预览
 

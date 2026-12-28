@@ -8,6 +8,7 @@ import type {
 } from '../core/types';
 import { getNormalizedMcpList } from '../core/state-machine';
 import { describeSessionAllowRule } from '../core/permission-guard';
+import AutoReplyPanel from './AutoReplyPanel.vue';
 
 const props = defineProps<{
   config: AgentConfig;
@@ -424,4 +425,7 @@ function addCustomMcp() {
       </div>
     </div>
   </div>
+
+  <!-- 5. Keyword Auto-Reply -->
+  <AutoReplyPanel :config="config" @update-config="emit('updateConfig', $event)" />
 </template>

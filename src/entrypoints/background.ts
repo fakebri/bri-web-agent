@@ -33,6 +33,11 @@ import {
   snapshotGoalSpec,
 } from '../core/state-machine';
 import { buildSessionAllowRule, evaluateToolApproval } from '../core/permission-guard';
+import {
+  buildAutoReplyKey,
+  createIdleAutoReplyTracker,
+  matchAutoReplyRule,
+} from '../core/auto-reply';
 import { IS_STORE_BUILD } from '../core/build-flags';
 import {
   budgetStop,
@@ -146,6 +151,25 @@ export default defineBackground(() => {
 
   const sessions = new Map<number, TabSessionState>();
   const sendingLocks = new Map<number, string>();
+  const idleAutoReply = createIdleAutoReplyTracker();
+  const goalAutoReplyKeys = new Map<number, Set<string>>();
+
+  function hasGoalAutoReplied(tabId: number, key: string): boolean {
+    return goalAutoReplyKeys.get(tabId)?.has(key) ?? false;
+  }
+
+  function markGoalAutoReplied(tabId: number, key: string) {
+    let set = goalAutoReplyKeys.get(tabId);
+    if (!set) {
+      set = new Set();
+      goalAutoReplyKeys.set(tabId, set);
+    }
+    set.add(key);
+    if (set.size > 50) {
+      const oldest = set.values().next().value;
+      if (oldest !== undefined) set.delete(oldest);
+    }
+  }
   const starts = new Set<number>();
   const queueClaims = new Map<string, number>();
   let advance: { tabId: number; timer: ReturnType<typeof setTimeout> } | undefined;
@@ -1149,6 +1173,60 @@ export default defineBackground(() => {
         // Re-evaluate cards on the next heartbeat before settlement.
         return;
       } else {
+        // Keyword Auto-Reply in normal chat (non-Goal mode)
+        if (config.autoReplyEnabled && !sendingLocks.has(tabId)) {
+          const cooldownMs = Math.max(1500, (Number(config.autoReplyCooldownSec) || 2) * 1000);
+          const hit = idleAutoReply.observe(
+            tabId,
+            {
+              pathname: obs.pathname,
+              responseCount: obs.latestResponseCount,
+              responseText: obs.latestResponseText,
+              isGenerating: obs.isGenerating,
+              hasApproval: Boolean(obs.approvalPrompt),
+            },
+            config.autoReplyRules,
+            cooldownMs
+          );
+          if (hit) {
+            idleAutoReply.markReplied(tabId, hit.key);
+            const opId = `autoreply-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            sendingLocks.set(tabId, opId);
+            try {
+              const sent = await sendTabCommand<{ ok: boolean; error?: string }>(tabId, {
+                type: 'CMD_FILL_AND_SEND',
+                pathname: obs.pathname,
+                operationId: opId,
+                taskOnly: false,
+                text: hit.rule.replyText,
+                mcpMention: '',
+                autoPickMention: false,
+              });
+              if (sent?.ok) {
+                pushLog(
+                  session,
+                  `关键词自动回复：命中「${hit.rule.pattern}」，已自动发送预设消息`,
+                  'ok'
+                );
+                pushTimeline(
+                  session,
+                  'send',
+                  `自动回复 (${hit.rule.pattern})：${hit.rule.replyText}`
+                );
+              } else {
+                pushLog(
+                  session,
+                  `关键词自动回复命中「${hit.rule.pattern}」，但发送失败：${sent?.error || '未知原因'}`,
+                  'warn'
+                );
+              }
+            } finally {
+              if (sendingLocks.get(tabId) === opId) sendingLocks.delete(tabId);
+            }
+            broadcastSnapshot(false);
+            return;
+          }
+        }
         if (obsChanged) broadcastSnapshot(false);
         return;
       }
@@ -1301,6 +1379,37 @@ export default defineBackground(() => {
         // Refresh usage silently after turn completes to keep telemetry fresh
         if (Date.now() - (usage.data?.fetchedAt || 0) > 15_000) {
           refreshUsageQuota();
+        }
+
+        // Keyword Auto-Reply during active Goal (takes precedence before normal turn settlement)
+        if (config.autoReplyEnabled) {
+          const matchedRule = matchAutoReplyRule(latestText, config.autoReplyRules);
+          if (matchedRule) {
+            const replyKey = buildAutoReplyKey(
+              obs.pathname,
+              obs.latestResponseCount,
+              latestText,
+              matchedRule.id
+            );
+            if (!hasGoalAutoReplied(tabId, replyKey)) {
+              markGoalAutoReplied(tabId, replyKey);
+              session.steeringQueue = matchedRule.replyText;
+              const waitSec = Math.max(1, Number(config.autoReplyCooldownSec) || 2);
+              enterCooldown(session, waitSec);
+              pushLog(
+                session,
+                `关键词自动回复：命中「${matchedRule.pattern}」，${waitSec} 秒后自动发送预设消息`,
+                'ok'
+              );
+              pushTimeline(
+                session,
+                'settle',
+                `命中自动回复「${matchedRule.pattern}」→ 排入自动发送`
+              );
+              broadcastSnapshot();
+              return;
+            }
+          }
         }
 
         // Completion / gates / loop breaker / limits are decided by the pure goal engine
@@ -2190,6 +2299,8 @@ export default defineBackground(() => {
     tabQueue.forget(tabId);
     heartbeatTextCache.delete(tabId);
     lastTodoParsedText.delete(tabId);
+    idleAutoReply.clearTab(tabId);
+    goalAutoReplyKeys.delete(tabId);
     if (sessions.delete(tabId)) {
       chrome.alarms.clear(`${ALARM_QUOTA_WAKE_PREFIX}${tabId}`).catch(() => {});
       if (activeTabId === tabId) {

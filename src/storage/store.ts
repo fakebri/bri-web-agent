@@ -11,6 +11,7 @@ import {
 } from '../core/types';
 import type { PersistedUpdateCache } from '../core/update-check';
 import { sanitizeCustomSkills } from '../core/skills';
+import { sanitizeAutoReplyRules } from '../core/auto-reply';
 
 const KEY_CONFIG = 'gwa_config_v1';
 const KEY_USAGE_CACHE = 'gwa_usage_cache_v1';
@@ -94,6 +95,12 @@ export async function loadConfig(): Promise<AgentConfig> {
     ? merged.enabledSkillIds.filter((id): id is string => typeof id === 'string')
     : [];
   merged.hideSkillNames = Boolean(merged.hideSkillNames);
+  merged.autoReplyEnabled = Boolean(merged.autoReplyEnabled);
+  merged.autoReplyRules = sanitizeAutoReplyRules(merged.autoReplyRules);
+  merged.autoReplyCooldownSec = Math.min(
+    60,
+    Math.max(1, Number(merged.autoReplyCooldownSec) || DEFAULT_CONFIG.autoReplyCooldownSec)
+  );
 
   if (migrated) {
     try {

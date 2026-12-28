@@ -89,6 +89,26 @@ export interface SkillSnapshot {
   instructions: string;
 }
 
+export interface AutoReplyRule {
+  id: string;
+  enabled: boolean;
+  pattern: string;
+  replyText: string;
+  useRegex?: boolean;
+  ignoreCase?: boolean;
+}
+
+export const DEFAULT_AUTO_REPLY_RULES: AutoReplyRule[] = [
+  {
+    id: 'subagent-quota',
+    enabled: true,
+    pattern: 'REQUESTING_SUBAGENT_QUOTA',
+    replyText: '继续执行，批准子代理配额请求。',
+    useRegex: false,
+    ignoreCase: true,
+  },
+];
+
 export interface AgentConfig {
   configSchemaVersion?: number;
   taskModeOnly: boolean;
@@ -152,6 +172,11 @@ export interface AgentConfig {
   contextHandoffEnabled: boolean;
   contextHandoffTokens: number;
   handoffKeyword: string;
+
+  // Keyword Auto-Reply (runs globally in both normal chat and active Goal)
+  autoReplyEnabled: boolean;
+  autoReplyRules: AutoReplyRule[];
+  autoReplyCooldownSec: number;
 }
 
 /**
@@ -677,4 +702,8 @@ export const DEFAULT_CONFIG: AgentConfig = {
   contextHandoffEnabled: false,
   contextHandoffTokens: 600_000,
   handoffKeyword: '[HANDOFF_READY]',
+
+  autoReplyEnabled: false,
+  autoReplyRules: DEFAULT_AUTO_REPLY_RULES.map((r) => ({ ...r })),
+  autoReplyCooldownSec: 2,
 };

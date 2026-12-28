@@ -35,21 +35,52 @@ export function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+export function isModeButtonSelected(btn: Element | null): boolean {
+  if (!btn) return false;
+  return (
+    btn.getAttribute('aria-pressed') === 'true' ||
+    btn.getAttribute('aria-selected') === 'true' ||
+    btn.getAttribute('data-pressed') === 'true' ||
+    btn.hasAttribute('data-composite-item-active')
+  );
+}
+
 export function findTaskModeButtons(): {
   taskBtn: HTMLButtonElement | null;
   chatBtn: HTMLButtonElement | null;
 } {
-  const toggle = document.querySelector(SELECTORS.taskToggleScope);
-  const scope: ParentNode = toggle || document;
-  const btns = Array.from(scope.querySelectorAll<HTMLButtonElement>('button[aria-pressed]'));
-  let taskBtn: HTMLButtonElement | null = null;
-  let chatBtn: HTMLButtonElement | null = null;
-  for (const b of btns) {
-    const txt = ((b.textContent || '') + ' ' + (b.getAttribute('aria-label') || '')).trim();
-    if (/任务|\bTask\b/i.test(txt)) taskBtn = b;
-    else if (/对话|\bChat\b/i.test(txt)) chatBtn = b;
+  const scopes: ParentNode[] = Array.from(document.querySelectorAll(SELECTORS.taskToggleScope));
+  if (scopes.length === 0) scopes.push(document);
+
+  let fallbackTask: HTMLButtonElement | null = null;
+  let fallbackChat: HTMLButtonElement | null = null;
+  const btnSel = 'button[aria-pressed], button[role="tab"], [role="tab"]';
+
+  for (const scope of scopes) {
+    const btns = Array.from(scope.querySelectorAll<HTMLButtonElement>(btnSel));
+    let taskBtn: HTMLButtonElement | null = null;
+    let chatBtn: HTMLButtonElement | null = null;
+    for (const b of btns) {
+      const txt = ((b.textContent || '') + ' ' + (b.getAttribute('aria-label') || '')).trim();
+      if (/^(?:任务|Task)$/i.test(txt) || /任务|\bTask\b/i.test(txt)) taskBtn = b;
+      else if (/^(?:对话|Chat)$/i.test(txt) || /对话|\bChat\b/i.test(txt)) chatBtn = b;
+    }
+    if (taskBtn && chatBtn) return { taskBtn, chatBtn };
+    if (!fallbackTask && taskBtn) fallbackTask = taskBtn;
+    if (!fallbackChat && chatBtn) fallbackChat = chatBtn;
   }
-  return { taskBtn, chatBtn };
+
+  if (fallbackTask || fallbackChat) {
+    return { taskBtn: fallbackTask, chatBtn: fallbackChat };
+  }
+
+  const allBtns = Array.from(document.querySelectorAll<HTMLButtonElement>(btnSel));
+  for (const b of allBtns) {
+    const txt = ((b.textContent || '') + ' ' + (b.getAttribute('aria-label') || '')).trim();
+    if (!fallbackTask && /任务|\bTask\b/i.test(txt)) fallbackTask = b;
+    else if (!fallbackChat && /对话|\bChat\b/i.test(txt)) fallbackChat = b;
+  }
+  return { taskBtn: fallbackTask, chatBtn: fallbackChat };
 }
 
 export function getEditorElement(): HTMLElement | null {
@@ -71,10 +102,10 @@ export function getEditorText(editor: HTMLElement | null): string {
 export function isInTaskMode(): boolean {
   const { taskBtn, chatBtn } = findTaskModeButtons();
   if (taskBtn && isVisible(taskBtn)) {
-    return taskBtn.getAttribute('aria-pressed') === 'true';
+    return isModeButtonSelected(taskBtn);
   }
   if (chatBtn && isVisible(chatBtn)) {
-    return chatBtn.getAttribute('aria-pressed') !== 'true';
+    return !isModeButtonSelected(chatBtn);
   }
 
   if (/^\/(tasks|agent|spark)(\/|$)/i.test(location.pathname)) {
@@ -89,6 +120,7 @@ export function isInTaskMode(): boolean {
   if (editor) {
     const placeholder =
       (editor.getAttribute('data-placeholder') ||
+        editor.getAttribute('aria-placeholder') ||
         editor.getAttribute('aria-label') ||
         editor.getAttribute('placeholder') ||
         '') +
@@ -117,7 +149,7 @@ export function isInTaskMode(): boolean {
 
 export function switchToTaskMode(): boolean {
   const { taskBtn } = findTaskModeButtons();
-  if (taskBtn && taskBtn.getAttribute('aria-pressed') !== 'true') {
+  if (taskBtn && !isModeButtonSelected(taskBtn)) {
     taskBtn.click();
     return true;
   }
@@ -196,12 +228,27 @@ export function isGenerating(): boolean {
 }
 
 function collectTopLevelModelResponseNodes(root: ParentNode): HTMLElement[] {
-  // Fast path: custom element <model-response> represents one distinct assistant turn
-  const primary = root.querySelectorAll<HTMLElement>('model-response');
+  // Fast path: <model-response> (legacy Angular) or [data-test-id="model-response"] (Luminous Islands)
+  const primary = root.querySelectorAll<HTMLElement>(
+    'model-response, [data-test-id="model-response"], [data-testid="vega-assistant-turn-stack"]'
+  );
   if (primary.length > 0) {
+    const seenPrimary = new Set<Element>();
     const top: HTMLElement[] = [];
     for (const n of primary) {
-      if (!n.closest(SELECTORS.userQueryAncestor)) top.push(n);
+      if (n.closest(SELECTORS.userQueryAncestor)) continue;
+      let parent = n.parentElement;
+      let isNested = false;
+      while (parent && parent !== root) {
+        if (seenPrimary.has(parent)) {
+          isNested = true;
+          break;
+        }
+        parent = parent.parentElement;
+      }
+      if (isNested) continue;
+      seenPrimary.add(n);
+      top.push(n);
     }
     if (top.length > 0) return top;
   }
@@ -525,15 +572,72 @@ export async function clickApprovalDecision(
 
 // ==================== Prompt Injection & @MCP Mention ====================
 
-function moveCaretToStart(editor: HTMLElement): void {
+function isLexicalEditor(editor: HTMLElement): boolean {
+  return (
+    editor.getAttribute('data-test-id') === 'prompt-input' ||
+    editor.getAttribute('data-lexical-editor') === 'true' ||
+    Boolean(editor.querySelector('[data-lexical-text]'))
+  );
+}
+
+function findEdgeTextNode(root: Node, edge: 'first' | 'last'): Text | null {
+  const children = root.childNodes;
+  if (edge === 'first') {
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      if (child.nodeType === Node.TEXT_NODE && (child.textContent || '').length > 0) {
+        return child as Text;
+      }
+      const found = findEdgeTextNode(child, 'first');
+      if (found) return found;
+    }
+  } else {
+    for (let i = children.length - 1; i >= 0; i--) {
+      const child = children[i];
+      if (child.nodeType === Node.TEXT_NODE && (child.textContent || '').length > 0) {
+        return child as Text;
+      }
+      const found = findEdgeTextNode(child, 'last');
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+function syncSelectionChange(): void {
+  try {
+    document.dispatchEvent(new Event('selectionchange'));
+  } catch {}
+}
+
+function selectAllInEditor(editor: HTMLElement): void {
   try {
     const sel = window.getSelection();
     if (!sel) return;
     const range = document.createRange();
     range.selectNodeContents(editor);
-    range.collapse(true);
     sel.removeAllRanges();
     sel.addRange(range);
+    syncSelectionChange();
+  } catch {}
+}
+
+function moveCaretToStart(editor: HTMLElement): void {
+  try {
+    const sel = window.getSelection();
+    if (!sel) return;
+    const range = document.createRange();
+    const firstText = findEdgeTextNode(editor, 'first');
+    if (firstText) {
+      range.setStart(firstText, 0);
+      range.collapse(true);
+    } else {
+      range.selectNodeContents(editor);
+      range.collapse(true);
+    }
+    sel.removeAllRanges();
+    sel.addRange(range);
+    syncSelectionChange();
   } catch {}
 }
 
@@ -542,11 +646,69 @@ function moveCaretToEnd(editor: HTMLElement): void {
     const sel = window.getSelection();
     if (!sel) return;
     const range = document.createRange();
-    range.selectNodeContents(editor);
-    range.collapse(false);
+    const lastText = findEdgeTextNode(editor, 'last');
+    if (lastText) {
+      range.setStart(lastText, lastText.data.length);
+      range.collapse(true);
+    } else {
+      range.selectNodeContents(editor);
+      range.collapse(false);
+    }
     sel.removeAllRanges();
     sel.addRange(range);
+    syncSelectionChange();
   } catch {}
+}
+
+function normalizeComparableText(text: string): string {
+  return (text || '').replace(/[\s\u200B]+/g, ' ').trim();
+}
+
+function didEditorAcceptText(
+  editor: HTMLElement,
+  beforeNorm: string,
+  insertedText: string,
+  mode: 'replace' | 'end' | 'start'
+): boolean {
+  const afterNorm = normalizeComparableText(getEditorText(editor));
+  const needle = normalizeComparableText(insertedText);
+  if (!needle) return afterNorm !== beforeNorm;
+  if (mode === 'replace') {
+    return afterNorm === needle || afterNorm.includes(needle);
+  }
+  if (afterNorm === beforeNorm) return false;
+  // Verify at least the first meaningful chunk of insertedText landed in the editor
+  const probe = needle.slice(0, Math.min(needle.length, 32));
+  return afterNorm.includes(probe);
+}
+
+/**
+ * Gemini's Luminous/Islands Lexical editor handles `ClipboardEvent('paste')` synchronously via
+ * `PASTE_COMMAND` (`C.update(..., { discrete: true })`), splitting `\n` into paragraphs and
+ * committing React's controlled `value` state.
+ */
+function dispatchPasteText(
+  editor: HTMLElement,
+  text: string,
+  beforeNorm: string,
+  mode: 'replace' | 'end' | 'start'
+): boolean {
+  try {
+    if (typeof DataTransfer === 'undefined' || typeof ClipboardEvent === 'undefined') {
+      return false;
+    }
+    const dt = new DataTransfer();
+    dt.setData('text/plain', text);
+    const evt = new ClipboardEvent('paste', {
+      bubbles: true,
+      cancelable: true,
+      clipboardData: dt,
+    });
+    editor.dispatchEvent(evt);
+    return didEditorAcceptText(editor, beforeNorm, text, mode);
+  } catch {
+    return false;
+  }
 }
 
 function insertTextIntoContentEditable(
@@ -555,17 +717,10 @@ function insertTextIntoContentEditable(
   mode: boolean | 'replace' | 'end' | 'start'
 ): void {
   const pos = mode === true ? 'replace' : mode === false ? 'end' : mode;
+  const beforeNorm = normalizeComparableText(getEditorText(editor));
   editor.focus();
   if (pos === 'replace') {
-    try {
-      const sel = window.getSelection();
-      if (sel) {
-        const range = document.createRange();
-        range.selectNodeContents(editor);
-        sel.removeAllRanges();
-        sel.addRange(range);
-      }
-    } catch {}
+    selectAllInEditor(editor);
   } else if (pos === 'start') {
     moveCaretToStart(editor);
   } else {
@@ -573,9 +728,37 @@ function insertTextIntoContentEditable(
   }
 
   let ok = false;
-  try {
-    ok = document.execCommand('insertText', false, text);
-  } catch {}
+  const preferPaste = isLexicalEditor(editor) || text.includes('\n');
+
+  if (preferPaste) {
+    ok = dispatchPasteText(editor, text, beforeNorm, pos);
+  }
+
+  if (!ok) {
+    try {
+      const cmdOk = document.execCommand('insertText', false, text);
+      ok = cmdOk && didEditorAcceptText(editor, beforeNorm, text, pos);
+    } catch {}
+  }
+
+  if (!ok && !preferPaste) {
+    ok = dispatchPasteText(editor, text, beforeNorm, pos);
+  }
+
+  if (!ok) {
+    // Fallback: synthetic beforeinput for modern contentEditable editors
+    try {
+      editor.dispatchEvent(
+        new InputEvent('beforeinput', {
+          bubbles: true,
+          cancelable: true,
+          inputType: 'insertText',
+          data: text,
+        })
+      );
+      ok = didEditorAcceptText(editor, beforeNorm, text, pos);
+    } catch {}
+  }
 
   if (!ok) {
     if (pos === 'replace') editor.textContent = '';
@@ -863,30 +1046,46 @@ export function replaceEditorText(editor: HTMLElement, nextText: string): void {
     return;
   }
 
-  const sel = window.getSelection();
-  if (sel) {
-    const range = document.createRange();
-    range.selectNodeContents(editor);
-    sel.removeAllRanges();
-    sel.addRange(range);
-  }
+  const beforeNorm = normalizeComparableText(getEditorText(editor));
+  selectAllInEditor(editor);
 
   let replaced = false;
-  try {
-    replaced = nextText
-      ? document.execCommand('insertText', false, nextText)
-      : document.execCommand('delete', false);
-  } catch {}
+  if (nextText) {
+    if (isLexicalEditor(editor) || nextText.includes('\n')) {
+      replaced = dispatchPasteText(editor, nextText, beforeNorm, 'replace');
+    }
+    if (!replaced) {
+      try {
+        const cmdOk = document.execCommand('insertText', false, nextText);
+        replaced = cmdOk && didEditorAcceptText(editor, beforeNorm, nextText, 'replace');
+      } catch {}
+    }
+    if (!replaced && !isLexicalEditor(editor)) {
+      replaced = dispatchPasteText(editor, nextText, beforeNorm, 'replace');
+    }
+  } else {
+    try {
+      const cmdOk = document.execCommand('delete', false);
+      replaced = cmdOk && getEditorText(editor).length === 0;
+    } catch {}
+    if (!replaced) {
+      try {
+        editor.dispatchEvent(
+          new InputEvent('beforeinput', {
+            bubbles: true,
+            cancelable: true,
+            inputType: 'deleteContentBackward',
+            data: null,
+          })
+        );
+        replaced = getEditorText(editor).length === 0;
+      } catch {}
+    }
+  }
 
   if (!replaced) {
     editor.textContent = nextText;
-    if (sel) {
-      const range = document.createRange();
-      range.selectNodeContents(editor);
-      range.collapse(false);
-      sel.removeAllRanges();
-      sel.addRange(range);
-    }
+    moveCaretToEnd(editor);
     editor.dispatchEvent(
       new InputEvent('input', {
         bubbles: true,
@@ -925,6 +1124,7 @@ async function augmentAndReplaySend(
         }
         if (docsHint) {
           insertTextIntoContentEditable(editor, `\n\n${docsHint}`, false);
+          await sleep(50);
         }
       }
       await triggerNativeSend(editor);
@@ -1128,7 +1328,7 @@ export function installGlobalSendInterceptor(
     const target = e.target as Node | null;
     if (!target || (target !== editor && !editor.contains(target))) return;
     // If @ mention autocomplete menu is open, let Enter pick the mention instead of sending
-    if (extractVisibleMentionNames().length > 0) return;
+    if (hasActiveMentionAutocomplete(editor)) return;
 
     tryIntercept(e);
   };
@@ -1153,6 +1353,29 @@ export function installGlobalSendInterceptor(
     document.removeEventListener('keydown', onKeyDown, true);
     document.removeEventListener('click', onClick, true);
   };
+}
+
+function hasActiveMentionAutocomplete(editor: HTMLElement): boolean {
+  // Explicit Luminous/Islands (#at-mentions-v2-panel) or legacy (at-mentions-menu-v2) @-mentions container
+  const islandsMenu = document.getElementById('at-mentions-v2-panel');
+  if (islandsMenu && isVisible(islandsMenu)) return true;
+  const legacyMenu = document.querySelector('at-mentions-menu-v2');
+  if (legacyMenu && isVisible(legacyMenu)) return true;
+
+  // Luminous/Islands Lexical sets aria-controls / aria-expanded on prompt-input when @-menu is open
+  const controlsId = editor.getAttribute('aria-controls');
+  if (controlsId) {
+    const controlled = document.getElementById(controlsId);
+    if (controlled && isVisible(controlled)) return true;
+  }
+  if (editor.getAttribute('aria-expanded') === 'true') return true;
+
+  // Fallback: only treat generic [role="listbox"]/[role="menu"] as mention popup if user is actively typing @...
+  const text = getEditorText(editor);
+  if (/(?:^|\s)@\S*$/.test(text) && extractVisibleMentionNames().length > 0) {
+    return true;
+  }
+  return false;
 }
 
 function extractVisibleMentionNames(): string[] {
@@ -1198,35 +1421,7 @@ function extractVisibleMentionNames(): string[] {
 }
 
 function clearEditorContent(editor: HTMLElement): void {
-  if (editor instanceof HTMLTextAreaElement || editor instanceof HTMLInputElement) {
-    const proto = Object.getPrototypeOf(editor);
-    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-    if (setter) setter.call(editor, '');
-    else editor.value = '';
-    editor.dispatchEvent(new Event('input', { bubbles: true }));
-    editor.dispatchEvent(new Event('change', { bubbles: true }));
-    return;
-  }
-
-  editor.focus();
-  let cleared = false;
-  try {
-    const sel = window.getSelection();
-    if (sel) {
-      const range = document.createRange();
-      range.selectNodeContents(editor);
-      sel.removeAllRanges();
-      sel.addRange(range);
-      cleared = document.execCommand('delete', false);
-    }
-  } catch {}
-  if (!cleared || getEditorText(editor).length > 0) {
-    editor.textContent = '';
-    editor.dispatchEvent(
-      new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' })
-    );
-    editor.dispatchEvent(new Event('change', { bubbles: true }));
-  }
+  replaceEditorText(editor, '');
 }
 
 export async function discoverAvailableMcps(): Promise<{
@@ -1663,6 +1858,8 @@ function ensureDomObserver(): void {
     attributes: true,
     attributeFilter: [
       'aria-pressed',
+      'aria-selected',
+      'aria-busy',
       'aria-disabled',
       'aria-hidden',
       'aria-label',
@@ -1672,6 +1869,8 @@ function ensureDomObserver(): void {
       'style',
       'fonticon',
       'data-mat-icon-name',
+      'data-turn-status',
+      'data-popup-open',
     ],
   });
 }
@@ -1755,7 +1954,102 @@ export function collectDomObservation(): DomObservation {
   return obs;
 }
 
+// ==================== Long-Chat Offscreen Virtualization ====================
+const LONG_CHAT_STYLE_ID = 'gwa-long-chat-perf-style';
+const RECENT_TURN_ATTR = 'data-gwa-recent-turn';
+const LONG_CHAT_PERF_CSS = `
+  infinite-scroller conversation-container:not([${RECENT_TURN_ATTR}]),
+  .conversation-container:not([${RECENT_TURN_ATTR}]),
+  user-query:not([${RECENT_TURN_ATTR}]),
+  model-response:not([${RECENT_TURN_ATTR}]),
+  [data-test-id="user-query"]:not([${RECENT_TURN_ATTR}]),
+  [data-test-id="model-response"][data-turn-status="settled"]:not([${RECENT_TURN_ATTR}]),
+  [data-test-id="model-response"]:not([data-turn-status]):not([${RECENT_TURN_ATTR}]) {
+    content-visibility: auto !important;
+    contain-intrinsic-size: auto 320px !important;
+  }
+`;
+
+let longChatPerfEnabled = false;
+let stampedRecentElements = new Set<Element>();
+
+function refreshRecentTurnMarkers(): void {
+  const root = document.querySelector(SELECTORS.chatRoot) || document.body;
+  if (!root) return;
+
+  const keep = new Set<Element>();
+  const keepTail = (nodes: ArrayLike<Element>, count = 2) => {
+    const start = Math.max(0, nodes.length - count);
+    for (let i = start; i < nodes.length; i++) {
+      keep.add(nodes[i]);
+    }
+  };
+
+  keepTail(root.querySelectorAll('conversation-container, .conversation-container'), 2);
+  keepTail(root.querySelectorAll('user-query, [data-test-id="user-query"]'), 2);
+
+  const modelNodes = collectTopLevelModelResponseNodes(root);
+  keepTail(modelNodes, 2);
+
+  // Also protect any turn that is actively streaming/unsynced, scroll-anchored, or hosting an elicitation/dialog
+  for (const node of modelNodes) {
+    const status = node.getAttribute('data-turn-status');
+    if ((status && status !== 'settled') || node.getAttribute('data-scroll-anchor') === 'true') {
+      keep.add(node);
+      continue;
+    }
+    if (
+      node.querySelector(
+        '[data-testid*="elicitation"], [data-test-id*="elicitation"], [role="dialog"]'
+      )
+    ) {
+      keep.add(node);
+    }
+  }
+
+  for (const prev of stampedRecentElements) {
+    if (!keep.has(prev)) {
+      prev.removeAttribute(RECENT_TURN_ATTR);
+    }
+  }
+  for (const el of keep) {
+    if (!el.hasAttribute(RECENT_TURN_ATTR)) {
+      el.setAttribute(RECENT_TURN_ATTR, '1');
+    }
+  }
+  stampedRecentElements = keep;
+}
+
+export function applyLongChatPerfOpt(enabled: boolean): void {
+  longChatPerfEnabled = Boolean(enabled);
+  const existing = document.getElementById(LONG_CHAT_STYLE_ID);
+
+  if (longChatPerfEnabled) {
+    refreshRecentTurnMarkers();
+    if (!existing) {
+      const style = document.createElement('style');
+      style.id = LONG_CHAT_STYLE_ID;
+      style.textContent = LONG_CHAT_PERF_CSS;
+      (document.head || document.documentElement).appendChild(style);
+    } else if (existing.textContent !== LONG_CHAT_PERF_CSS) {
+      existing.textContent = LONG_CHAT_PERF_CSS;
+    }
+  } else {
+    if (existing) existing.remove();
+    for (const el of stampedRecentElements) {
+      el.removeAttribute(RECENT_TURN_ATTR);
+    }
+    stampedRecentElements.clear();
+    for (const el of document.querySelectorAll(`[${RECENT_TURN_ATTR}]`)) {
+      el.removeAttribute(RECENT_TURN_ATTR);
+    }
+  }
+}
+
 function collectDomObservationUncached(): DomObservation {
+  if (longChatPerfEnabled) {
+    refreshRecentTurnMarkers();
+  }
   if (lastObservedPathname && lastObservedPathname !== location.pathname) {
     const entry = lastObservedPathname.match(/^(\/u\/\d+)?\/(?:app|devmode)?\/?$/);
     if (!entry || !location.pathname.startsWith((entry[1] || '') + '/app/')) resetLiveTps();

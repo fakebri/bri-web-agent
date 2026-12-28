@@ -129,6 +129,23 @@ export function installThinkingLevelGuard(
         }
       }
     }
+    // Luminous/Islands UI omits jslog; resolve current model from button text / aria-label against catalog
+    if (cachedModels.length > 0) {
+      const labelEl = btn.querySelector(SELECTORS.modePillLabel);
+      const pillText = ((labelEl ? labelEl.textContent : btn.textContent) || '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const ariaLabel = (btn.getAttribute('aria-label') || '').trim();
+      const hay = `${pillText} ${ariaLabel}`.toLowerCase();
+      const sorted = [...cachedModels].sort((a, b) => b.label.length - a.label.length);
+      for (const m of sorted) {
+        const needle = m.label.trim().toLowerCase();
+        if (!needle) continue;
+        if (pillText.toLowerCase() === needle || hay.includes(needle)) {
+          return m.id;
+        }
+      }
+    }
     return '';
   }
 
@@ -155,26 +172,58 @@ export function installThinkingLevelGuard(
         }
       }
     }
-    const text = (item.textContent || '').trim();
-    const firstToken = text.split(/\s+/)[0] || '';
-    if (/^(低|Low)$/i.test(firstToken)) return { level: 1, modeId: '', label: firstToken };
-    if (/^(中|Medium)$/i.test(firstToken)) return { level: 4, modeId: '', label: firstToken };
-    if (/^(高|High)$/i.test(firstToken)) return { level: 2, modeId: '', label: firstToken };
-    if (/^(极低|Minimal)$/i.test(firstToken)) return { level: 3, modeId: '', label: firstToken };
+    const htmlEl = item as HTMLElement;
+    const raw = (htmlEl.innerText || item.textContent || '').trim();
+    const firstLine = raw.split(/[\r\n]+/)[0]?.trim() || '';
+    const firstToken = firstLine.split(/\s+/)[0] || '';
+    // Match both standalone token ("高") and concatenated label+desc from textContent ("高超级详尽")
+    if (/^(?:极低|Minimal)(?:$|\s|[^a-zA-Z])/i.test(firstToken)) {
+      return { level: 3, modeId: '', label: /^Minimal/i.test(firstToken) ? 'Minimal' : '极低' };
+    }
+    if (/^(?:低|标准|Low|Standard)(?:$|\s|[^a-zA-Z])/i.test(firstToken)) {
+      return { level: 1, modeId: '', label: /^(?:Low|Standard)/i.test(firstToken) ? 'Low' : '低' };
+    }
+    if (/^(?:中|Medium)(?:$|\s|[^a-zA-Z])/i.test(firstToken)) {
+      return { level: 4, modeId: '', label: /^Medium/i.test(firstToken) ? 'Medium' : '中' };
+    }
+    if (/^(?:高|High)(?:$|\s|[^a-zA-Z])/i.test(firstToken)) {
+      return { level: 2, modeId: '', label: /^High/i.test(firstToken) ? 'High' : '高' };
+    }
+    return null;
+  }
+
+  function findThinkingSubmenuTrigger(): HTMLElement | null {
+    const legacy = document.querySelector<HTMLElement>(SELECTORS.thinkingSubmenuTrigger);
+    if (legacy) return legacy;
+    const items = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '[role="menu"] [role="menuitem"], [role="menuitem"][aria-haspopup="menu"]'
+      )
+    );
+    for (const el of items) {
+      const txt = `${el.textContent || ''} ${el.getAttribute('aria-label') || ''}`
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (/^(?:思考等级|Thinking\s*level|Thinking)/i.test(txt)) {
+        return el;
+      }
+    }
     return null;
   }
 
   function isThinkingLevelMenuItem(item: Element | null): boolean {
     if (!item || item.getAttribute('role') !== 'menuitemradio') return false;
+    if (extractModelIdFromOptionTestId(item.getAttribute('data-test-id'))) return false;
     const jslog = item.getAttribute('jslog') || '';
     if (jslog.startsWith('323336;') || jslog.includes(';323336;')) return true;
-    const trigger = document.querySelector(SELECTORS.thinkingSubmenuTrigger);
+    const trigger = findThinkingSubmenuTrigger();
     const controlsId = trigger?.getAttribute('aria-controls');
     if (controlsId) {
       const submenu = document.getElementById(controlsId);
       if (submenu && submenu.contains(item)) return true;
     }
-    return false;
+    // Luminous/Islands UI renders thinking level options as menuitemradio without jslog
+    return Boolean(extractThinkingLevelFromItem(item));
   }
 
   function parseLevelFromButtonText(btn: Element | null): number | null {
@@ -212,7 +261,7 @@ export function installThinkingLevelGuard(
     const style = document.createElement('style');
     style.id = 'gwa-restore-style';
     style.textContent =
-      'html.gwa-restoring .cdk-overlay-container, html.gwa-restoring .cdk-overlay-popover { opacity: 0 !important; }';
+      'html.gwa-restoring .cdk-overlay-container, html.gwa-restoring .cdk-overlay-popover, html.gwa-restoring [role="menu"] { opacity: 0 !important; }';
     (document.head || document.documentElement).appendChild(style);
   }
 
@@ -223,7 +272,12 @@ export function installThinkingLevelGuard(
       const id = extractModelIdFromOptionTestId(item.getAttribute('data-test-id'));
       if (!id) continue;
       const existing = cachedModels.find((m) => m.id === id);
-      const label = existing?.label || formatMenuItemModelLabel(item.textContent || '', id);
+      const label =
+        existing?.label ||
+        formatMenuItemModelLabel(
+          (item.innerText || item.textContent || '').replace(/\n+/g, ' '),
+          id
+        );
       found.push({ id, label });
     }
     if (found.length > 0) {
@@ -242,32 +296,45 @@ export function installThinkingLevelGuard(
     return null;
   }
 
-  function findThinkingOptionItems(trigger: Element): HTMLElement[] {
+  function findThinkingOptionItems(trigger: Element | null): HTMLElement[] {
     const byJslog = Array.from(
       document.querySelectorAll<HTMLElement>(SELECTORS.thinkingOptionItems)
     );
     if (byJslog.length > 0) return byJslog;
-    const controlsId = trigger.getAttribute('aria-controls');
+    const controlsId = trigger?.getAttribute('aria-controls');
     if (controlsId) {
       const submenu = document.getElementById(controlsId);
       if (submenu) {
-        return Array.from(
+        const subItems = Array.from(
           submenu.querySelectorAll<HTMLElement>(
             'gem-menu-item[role="menuitemradio"], [role="menuitemradio"]'
           )
         );
+        if (subItems.length > 0) return subItems;
       }
     }
-    return [];
+    // Luminous/Islands UI fallback: menuitemradio items without bard-mode-option-* whose label matches a thinking level
+    const radios = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '[role="menu"] [role="menuitemradio"]:not([data-test-id^="bard-mode-option-"])'
+      )
+    );
+    return radios.filter((el) => Boolean(extractThinkingLevelFromItem(el)));
+  }
+
+  function isMenuOpen(modeBtn: HTMLButtonElement): boolean {
+    return (
+      modeBtn.getAttribute('aria-expanded') === 'true' || modeBtn.hasAttribute('data-popup-open')
+    );
   }
 
   async function closeMenuIfOpen(modeBtn: HTMLButtonElement): Promise<void> {
-    if (modeBtn.getAttribute('aria-expanded') === 'true') {
+    if (isMenuOpen(modeBtn)) {
       document.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true })
       );
       await sleep(40);
-      if (modeBtn.getAttribute('aria-expanded') === 'true') {
+      if (isMenuOpen(modeBtn)) {
         modeBtn.click();
         await sleep(40);
       }
@@ -281,7 +348,12 @@ export function installThinkingLevelGuard(
     const modelId = extractModelIdFromOptionTestId(item.getAttribute('data-test-id'));
     if (modelId) {
       const existing = cachedModels.find((m) => m.id === modelId);
-      const label = existing?.label || formatMenuItemModelLabel(item.textContent || '', modelId);
+      const label =
+        existing?.label ||
+        formatMenuItemModelLabel(
+          ((item as HTMLElement).innerText || item.textContent || '').replace(/\n+/g, ' '),
+          modelId
+        );
       persistMergedModels([{ id: modelId, label }]);
       const inTaskMode = isInTaskMode();
       if (resolveTargetModelId(cachedModelLock, inTaskMode)) {
@@ -411,7 +483,10 @@ export function installThinkingLevelGuard(
 
       const label =
         cachedModels.find((m) => m.id === targetModelId)?.label ||
-        formatMenuItemModelLabel(targetItem.textContent || '', targetModelId);
+        formatMenuItemModelLabel(
+          (targetItem.innerText || targetItem.textContent || '').replace(/\n+/g, ' '),
+          targetModelId
+        );
       console.info(
         `[Bri Web Agent] ${inTaskMode ? '任务' : '对话'}模式模型自动切换 (${reason}) -> ${label}`
       );
@@ -482,29 +557,45 @@ export function installThinkingLevelGuard(
 
     try {
       currentBtn.click();
-      const trigger = await waitForElement(
-        () => document.querySelector<HTMLElement>(SELECTORS.thinkingSubmenuTrigger),
-        650
-      );
-      if (!trigger || trigger.getAttribute('aria-disabled') === 'true') {
+      // Luminous UI may render thinking options either inline in the main menu or inside a submenu
+      const menuReady = await waitForElement(() => {
+        const inline = findThinkingOptionItems(null);
+        if (inline.length > 0) return { kind: 'inline' as const, items: inline };
+        const trig = findThinkingSubmenuTrigger();
+        if (trig) return { kind: 'submenu' as const, trigger: trig };
+        return null;
+      }, 650);
+
+      if (!menuReady) {
         if (modeId) unsupportedModeLevels.add(modeKey);
         await closeMenuIfOpen(currentBtn);
         return;
       }
 
-      trigger.click();
-      let options = await waitForElement(() => {
-        const items = findThinkingOptionItems(trigger);
-        return items.length > 0 ? items : null;
-      }, 220);
-
-      if (!options) {
-        trigger.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
-        trigger.dispatchEvent(new PointerEvent('pointerenter', { bubbles: true }));
+      let options: HTMLElement[] | null = null;
+      if (menuReady.kind === 'inline') {
+        options = menuReady.items;
+      } else {
+        const trigger = menuReady.trigger;
+        if (trigger.getAttribute('aria-disabled') === 'true') {
+          if (modeId) unsupportedModeLevels.add(modeKey);
+          await closeMenuIfOpen(currentBtn);
+          return;
+        }
+        trigger.click();
         options = await waitForElement(() => {
           const items = findThinkingOptionItems(trigger);
           return items.length > 0 ? items : null;
-        }, 500);
+        }, 220);
+
+        if (!options) {
+          trigger.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+          trigger.dispatchEvent(new PointerEvent('pointerenter', { bubbles: true }));
+          options = await waitForElement(() => {
+            const items = findThinkingOptionItems(trigger);
+            return items.length > 0 ? items : null;
+          }, 500);
+        }
       }
 
       if (!options || options.length === 0) {
@@ -583,7 +674,10 @@ export function installThinkingLevelGuard(
             scheduleCheck(100, 'button-mutation');
             return;
           }
-          if (m.type === 'attributes' && m.attributeName === 'aria-pressed') {
+          if (
+            m.type === 'attributes' &&
+            (m.attributeName === 'aria-pressed' || m.attributeName === 'aria-selected')
+          ) {
             scheduleCheck(160, 'host-mode-switch');
             return;
           }
@@ -601,7 +695,7 @@ export function installThinkingLevelGuard(
           childList: true,
           subtree: true,
           attributes: true,
-          attributeFilter: ['aria-label', 'jslog', 'aria-pressed'],
+          attributeFilter: ['aria-label', 'jslog', 'aria-pressed', 'aria-selected'],
         });
         observing = true;
       }

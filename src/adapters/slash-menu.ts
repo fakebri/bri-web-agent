@@ -142,6 +142,12 @@ const MENU_CSS = `
 type MenuEntry = { kind: 'command'; def: SlashCommandDef } | { kind: 'skill'; skill: SkillLike };
 
 function isLightPage(): boolean {
+  const hostTheme =
+    document.documentElement?.getAttribute('data-host-theme') ||
+    document.body?.getAttribute('data-host-theme') ||
+    '';
+  if (hostTheme === 'dark') return false;
+  if (hostTheme === 'light') return true;
   const cls = `${document.documentElement?.className || ''} ${document.body?.className || ''}`;
   if (cls.includes('dark-theme')) return false;
   if (cls.includes('light-theme')) return true;

@@ -4,6 +4,7 @@ import {
   getEditorElement,
   getSendButton,
   getStopButton,
+  isModeButtonSelected,
   isVisible,
 } from './gemini-dom';
 import type { HealthCheckItem, HealthLevel, HealthReport } from '../core/types';
@@ -87,13 +88,17 @@ export function runDomHealthCheck(): HealthReport {
     '任务 / 对话模式切换',
     taskBtn || chatBtn ? 'ok' : 'warn',
     taskBtn
-      ? `任务按钮 aria-pressed=${taskBtn.getAttribute('aria-pressed')}`
+      ? `任务按钮已找到（${isModeButtonSelected(taskBtn) ? '当前已选中' : '当前未选中'}）`
       : chatBtn
         ? '仅找到对话按钮'
         : '未找到切换按钮（将回退到页面特征判断任务模式）'
   );
 
-  const responses = root ? root.querySelectorAll('model-response').length : 0;
+  const responses = root
+    ? root.querySelectorAll(
+        'model-response, [data-test-id="model-response"], [data-testid="vega-assistant-turn-stack"]'
+      ).length
+    : 0;
   const fallback =
     root && responses === 0 ? root.querySelectorAll(SELECTORS.modelResponseNodes).length : 0;
   add(
@@ -101,7 +106,7 @@ export function runDomHealthCheck(): HealthReport {
     '模型回复节点',
     responses > 0 ? 'ok' : fallback > 0 ? 'warn' : 'warn',
     responses > 0
-      ? `<model-response> × ${responses}`
+      ? `模型回复节点 × ${responses}`
       : fallback > 0
         ? `仅命中备用选择器 × ${fallback}`
         : '当前对话没有回复（新对话属正常）'

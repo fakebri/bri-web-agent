@@ -35,21 +35,52 @@ export function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+export function isModeButtonSelected(btn: Element | null): boolean {
+  if (!btn) return false;
+  return (
+    btn.getAttribute('aria-pressed') === 'true' ||
+    btn.getAttribute('aria-selected') === 'true' ||
+    btn.getAttribute('data-pressed') === 'true' ||
+    btn.hasAttribute('data-composite-item-active')
+  );
+}
+
 export function findTaskModeButtons(): {
   taskBtn: HTMLButtonElement | null;
   chatBtn: HTMLButtonElement | null;
 } {
-  const toggle = document.querySelector(SELECTORS.taskToggleScope);
-  const scope: ParentNode = toggle || document;
-  const btns = Array.from(scope.querySelectorAll<HTMLButtonElement>('button[aria-pressed]'));
-  let taskBtn: HTMLButtonElement | null = null;
-  let chatBtn: HTMLButtonElement | null = null;
-  for (const b of btns) {
-    const txt = ((b.textContent || '') + ' ' + (b.getAttribute('aria-label') || '')).trim();
-    if (/任务|\bTask\b/i.test(txt)) taskBtn = b;
-    else if (/对话|\bChat\b/i.test(txt)) chatBtn = b;
+  const scopes: ParentNode[] = Array.from(document.querySelectorAll(SELECTORS.taskToggleScope));
+  if (scopes.length === 0) scopes.push(document);
+
+  let fallbackTask: HTMLButtonElement | null = null;
+  let fallbackChat: HTMLButtonElement | null = null;
+  const btnSel = 'button[aria-pressed], button[role="tab"], [role="tab"]';
+
+  for (const scope of scopes) {
+    const btns = Array.from(scope.querySelectorAll<HTMLButtonElement>(btnSel));
+    let taskBtn: HTMLButtonElement | null = null;
+    let chatBtn: HTMLButtonElement | null = null;
+    for (const b of btns) {
+      const txt = ((b.textContent || '') + ' ' + (b.getAttribute('aria-label') || '')).trim();
+      if (/^(?:任务|Task)$/i.test(txt) || /任务|\bTask\b/i.test(txt)) taskBtn = b;
+      else if (/^(?:对话|Chat)$/i.test(txt) || /对话|\bChat\b/i.test(txt)) chatBtn = b;
+    }
+    if (taskBtn && chatBtn) return { taskBtn, chatBtn };
+    if (!fallbackTask && taskBtn) fallbackTask = taskBtn;
+    if (!fallbackChat && chatBtn) fallbackChat = chatBtn;
   }
-  return { taskBtn, chatBtn };
+
+  if (fallbackTask || fallbackChat) {
+    return { taskBtn: fallbackTask, chatBtn: fallbackChat };
+  }
+
+  const allBtns = Array.from(document.querySelectorAll<HTMLButtonElement>(btnSel));
+  for (const b of allBtns) {
+    const txt = ((b.textContent || '') + ' ' + (b.getAttribute('aria-label') || '')).trim();
+    if (!fallbackTask && /任务|\bTask\b/i.test(txt)) fallbackTask = b;
+    else if (!fallbackChat && /对话|\bChat\b/i.test(txt)) fallbackChat = b;
+  }
+  return { taskBtn: fallbackTask, chatBtn: fallbackChat };
 }
 
 export function getEditorElement(): HTMLElement | null {
@@ -71,10 +102,10 @@ export function getEditorText(editor: HTMLElement | null): string {
 export function isInTaskMode(): boolean {
   const { taskBtn, chatBtn } = findTaskModeButtons();
   if (taskBtn && isVisible(taskBtn)) {
-    return taskBtn.getAttribute('aria-pressed') === 'true';
+    return isModeButtonSelected(taskBtn);
   }
   if (chatBtn && isVisible(chatBtn)) {
-    return chatBtn.getAttribute('aria-pressed') !== 'true';
+    return !isModeButtonSelected(chatBtn);
   }
 
   if (/^\/(tasks|agent|spark)(\/|$)/i.test(location.pathname)) {
@@ -89,6 +120,7 @@ export function isInTaskMode(): boolean {
   if (editor) {
     const placeholder =
       (editor.getAttribute('data-placeholder') ||
+        editor.getAttribute('aria-placeholder') ||
         editor.getAttribute('aria-label') ||
         editor.getAttribute('placeholder') ||
         '') +
@@ -117,7 +149,7 @@ export function isInTaskMode(): boolean {
 
 export function switchToTaskMode(): boolean {
   const { taskBtn } = findTaskModeButtons();
-  if (taskBtn && taskBtn.getAttribute('aria-pressed') !== 'true') {
+  if (taskBtn && !isModeButtonSelected(taskBtn)) {
     taskBtn.click();
     return true;
   }
@@ -196,12 +228,27 @@ export function isGenerating(): boolean {
 }
 
 function collectTopLevelModelResponseNodes(root: ParentNode): HTMLElement[] {
-  // Fast path: custom element <model-response> represents one distinct assistant turn
-  const primary = root.querySelectorAll<HTMLElement>('model-response');
+  // Fast path: <model-response> (legacy Angular) or [data-test-id="model-response"] (Luminous Islands)
+  const primary = root.querySelectorAll<HTMLElement>(
+    'model-response, [data-test-id="model-response"], [data-testid="vega-assistant-turn-stack"]'
+  );
   if (primary.length > 0) {
+    const seenPrimary = new Set<Element>();
     const top: HTMLElement[] = [];
     for (const n of primary) {
-      if (!n.closest(SELECTORS.userQueryAncestor)) top.push(n);
+      if (n.closest(SELECTORS.userQueryAncestor)) continue;
+      let parent = n.parentElement;
+      let isNested = false;
+      while (parent && parent !== root) {
+        if (seenPrimary.has(parent)) {
+          isNested = true;
+          break;
+        }
+        parent = parent.parentElement;
+      }
+      if (isNested) continue;
+      seenPrimary.add(n);
+      top.push(n);
     }
     if (top.length > 0) return top;
   }
@@ -576,6 +623,24 @@ function insertTextIntoContentEditable(
   try {
     ok = document.execCommand('insertText', false, text);
   } catch {}
+
+  if (!ok) {
+    // Lexical / modern contentEditable editors listen to beforeinput
+    const prevLen = (editor.textContent || '').length;
+    try {
+      editor.dispatchEvent(
+        new InputEvent('beforeinput', {
+          bubbles: true,
+          cancelable: true,
+          inputType: 'insertText',
+          data: text,
+        })
+      );
+    } catch {}
+    if ((editor.textContent || '').length !== prevLen) {
+      ok = true;
+    }
+  }
 
   if (!ok) {
     if (pos === 'replace') editor.textContent = '';
@@ -1663,6 +1728,8 @@ function ensureDomObserver(): void {
     attributes: true,
     attributeFilter: [
       'aria-pressed',
+      'aria-selected',
+      'aria-busy',
       'aria-disabled',
       'aria-hidden',
       'aria-label',
@@ -1672,6 +1739,8 @@ function ensureDomObserver(): void {
       'style',
       'fonticon',
       'data-mat-icon-name',
+      'data-turn-status',
+      'data-popup-open',
     ],
   });
 }

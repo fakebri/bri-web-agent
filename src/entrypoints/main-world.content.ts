@@ -381,6 +381,7 @@ export default defineContentScript({
     function isStreamEndpoint(url: string): boolean {
       return (
         isProcessSessionStream(url) ||
+        url.includes('executeGraphqlStream') ||
         url.includes('StreamGenerate') ||
         url.includes('BardFrontendService') ||
         (url.includes('/_/BardChatUi/') && /stream/i.test(url))

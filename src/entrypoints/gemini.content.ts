@@ -59,7 +59,9 @@ export default defineContentScript({
             infinite-scroller conversation-container,
             .conversation-container,
             user-query,
-            model-response {
+            model-response,
+            [data-test-id="user-query"],
+            [data-test-id="model-response"] {
               content-visibility: auto !important;
               contain-intrinsic-size: auto 320px !important;
             }

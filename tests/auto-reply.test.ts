@@ -174,10 +174,7 @@ describe('idle auto-reply tracker', () => {
     );
     assert.ok(hit);
     assert.equal(hit.rule.id, 'quota');
-    assert.equal(
-      hit.key,
-      buildAutoReplyKey('/app/abc', 2, 'REQUESTING_SUBAGENT_QUOTA', 'quota')
-    );
+    assert.equal(hit.key, buildAutoReplyKey('/app/abc', 2, 'REQUESTING_SUBAGENT_QUOTA', 'quota'));
 
     // Mark replied -> must not fire again for same response
     tracker.markReplied(1, hit.key);

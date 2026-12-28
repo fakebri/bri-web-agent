@@ -5,7 +5,12 @@ import {
   parseHistoryTelemetry,
   parseLengthPrefixedFrames,
 } from '../core/context-telemetry';
-import { parseModelCatalogFromOtAQ7b } from '../core/model-lock';
+import {
+  parseModelCatalogFromOtAQ7b,
+  parseModelCatalogFromRelayPayload,
+  patchGeminiModePolicyInText,
+  patchGeminiModePolicyTree,
+} from '../core/model-lock';
 import { IS_STORE_BUILD } from '../core/build-flags';
 import type { ModelOption } from '../core/types';
 
@@ -171,6 +176,122 @@ export default defineContentScript({
     }
 
     let latestModelCatalog: ModelOption[] = [];
+
+    function publishModelCatalog(catalog: ModelOption[]) {
+      if (catalog.length > 0) {
+        latestModelCatalog = catalog;
+        postToIsolated('MODEL_CATALOG', catalog);
+      }
+    }
+
+    // 2a. Luminous/Islands Task Mode thinking-level unlock:
+    // Islands hydrates `geminiModePolicy` & `bardModeConfigs` from SSR `<script type="application/json" data-bg3-relay-preload>`
+    // chunks (parsed via JSON.parse) and/or GraphQL `executeQuery` responses.
+    const origJsonParse = JSON.parse;
+    try {
+      JSON.parse = function (text: string, reviver?: (this: any, key: string, value: any) => any) {
+        const result = origJsonParse.call(this, text, reviver);
+        if (
+          typeof text === 'string' &&
+          (text.includes('geminiModePolicy') || text.includes('bardModeConfigs'))
+        ) {
+          try {
+            const catalog = parseModelCatalogFromRelayPayload(result);
+            publishModelCatalog(catalog);
+            patchGeminiModePolicyTree(result);
+          } catch {}
+        }
+        return result;
+      };
+    } catch {}
+
+    function patchRelayPreloadScriptEl(el: Element) {
+      if (
+        el.tagName !== 'SCRIPT' ||
+        !el.hasAttribute('data-bg3-relay-preload') ||
+        (el as any).__gwaRelayPatched
+      ) {
+        return;
+      }
+      const raw = el.textContent;
+      if (!raw || (!raw.includes('geminiModePolicy') && !raw.includes('bardModeConfigs'))) {
+        return;
+      }
+      try {
+        const wrapper = origJsonParse.call(JSON, raw);
+        let wrapperChanged = false;
+        if (wrapper && Array.isArray(wrapper.events)) {
+          for (const ev of wrapper.events) {
+            if (!ev || typeof ev !== 'object') continue;
+            if (typeof ev.chunk === 'string') {
+              const res = patchGeminiModePolicyInText(ev.chunk);
+              if (res.catalog.length > 0) publishModelCatalog(res.catalog);
+              if (res.modified) {
+                ev.chunk = res.text;
+                wrapperChanged = true;
+              }
+            } else if (ev.payload && typeof ev.payload === 'object') {
+              publishModelCatalog(parseModelCatalogFromRelayPayload(ev.payload));
+              if (patchGeminiModePolicyTree(ev.payload)) {
+                wrapperChanged = true;
+              }
+            }
+          }
+        }
+        if (wrapperChanged) {
+          el.textContent = JSON.stringify(wrapper);
+        }
+        (el as any).__gwaRelayPatched = true;
+      } catch {}
+    }
+
+    function scanRelayPreloadScripts() {
+      try {
+        const scripts = document.querySelectorAll(
+          'script[type="application/json"][data-bg3-relay-preload]'
+        );
+        for (const s of scripts) patchRelayPreloadScriptEl(s);
+      } catch {}
+    }
+
+    scanRelayPreloadScripts();
+    try {
+      const relayObserver = new MutationObserver((mutations) => {
+        for (const m of mutations) {
+          for (const node of m.addedNodes) {
+            if (node.nodeType !== Node.ELEMENT_NODE) continue;
+            const el = node as Element;
+            if (el.tagName === 'SCRIPT' && el.hasAttribute('data-bg3-relay-preload')) {
+              patchRelayPreloadScriptEl(el);
+            } else if (el.querySelectorAll) {
+              const nested = el.querySelectorAll(
+                'script[type="application/json"][data-bg3-relay-preload]'
+              );
+              for (const s of nested) patchRelayPreloadScriptEl(s);
+            }
+          }
+        }
+      });
+      relayObserver.observe(document.documentElement || document, {
+        childList: true,
+        subtree: true,
+      });
+      window.addEventListener(
+        'DOMContentLoaded',
+        () => {
+          scanRelayPreloadScripts();
+          relayObserver.disconnect();
+        },
+        { once: true }
+      );
+    } catch {}
+
+    function isGraphqlPolicyTarget(url: unknown): boolean {
+      if (typeof url !== 'string') return false;
+      return (
+        url.includes('/executeQuery') || url.includes('/graphql') || url.includes('executeGraphql')
+      );
+    }
 
     function patchWrbChunkArray(arr: any): boolean {
       if (!Array.isArray(arr)) return false;
@@ -623,21 +744,40 @@ export default defineContentScript({
           }
         } catch {}
 
-        if (!isOtAQ7bTarget(url, body)) return res;
-
-        try {
-          const clone = res.clone();
-          const text = await clone.text();
-          const patched = patchBatchExecuteText(text);
-          if (patched === text) return res;
-          return new Response(patched, {
-            status: res.status,
-            statusText: res.statusText,
-            headers: res.headers,
-          });
-        } catch {
-          return res;
+        if (isOtAQ7bTarget(url, body)) {
+          try {
+            const clone = res.clone();
+            const text = await clone.text();
+            const patched = patchBatchExecuteText(text);
+            if (patched === text) return res;
+            return new Response(patched, {
+              status: res.status,
+              statusText: res.statusText,
+              headers: res.headers,
+            });
+          } catch {
+            return res;
+          }
         }
+
+        if (res.ok && isGraphqlPolicyTarget(url) && !isStreamEndpoint(url)) {
+          try {
+            const clone = res.clone();
+            const text = await clone.text();
+            const resPatch = patchGeminiModePolicyInText(text);
+            if (resPatch.catalog.length > 0) publishModelCatalog(resPatch.catalog);
+            if (!resPatch.modified) return res;
+            return new Response(resPatch.text, {
+              status: res.status,
+              statusText: res.statusText,
+              headers: res.headers,
+            });
+          } catch {
+            return res;
+          }
+        }
+
+        return res;
       };
     }
 

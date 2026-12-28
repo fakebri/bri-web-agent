@@ -572,15 +572,72 @@ export async function clickApprovalDecision(
 
 // ==================== Prompt Injection & @MCP Mention ====================
 
-function moveCaretToStart(editor: HTMLElement): void {
+function isLexicalEditor(editor: HTMLElement): boolean {
+  return (
+    editor.getAttribute('data-test-id') === 'prompt-input' ||
+    editor.getAttribute('data-lexical-editor') === 'true' ||
+    Boolean(editor.querySelector('[data-lexical-text]'))
+  );
+}
+
+function findEdgeTextNode(root: Node, edge: 'first' | 'last'): Text | null {
+  const children = root.childNodes;
+  if (edge === 'first') {
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      if (child.nodeType === Node.TEXT_NODE && (child.textContent || '').length > 0) {
+        return child as Text;
+      }
+      const found = findEdgeTextNode(child, 'first');
+      if (found) return found;
+    }
+  } else {
+    for (let i = children.length - 1; i >= 0; i--) {
+      const child = children[i];
+      if (child.nodeType === Node.TEXT_NODE && (child.textContent || '').length > 0) {
+        return child as Text;
+      }
+      const found = findEdgeTextNode(child, 'last');
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+function syncSelectionChange(): void {
+  try {
+    document.dispatchEvent(new Event('selectionchange'));
+  } catch {}
+}
+
+function selectAllInEditor(editor: HTMLElement): void {
   try {
     const sel = window.getSelection();
     if (!sel) return;
     const range = document.createRange();
     range.selectNodeContents(editor);
-    range.collapse(true);
     sel.removeAllRanges();
     sel.addRange(range);
+    syncSelectionChange();
+  } catch {}
+}
+
+function moveCaretToStart(editor: HTMLElement): void {
+  try {
+    const sel = window.getSelection();
+    if (!sel) return;
+    const range = document.createRange();
+    const firstText = findEdgeTextNode(editor, 'first');
+    if (firstText) {
+      range.setStart(firstText, 0);
+      range.collapse(true);
+    } else {
+      range.selectNodeContents(editor);
+      range.collapse(true);
+    }
+    sel.removeAllRanges();
+    sel.addRange(range);
+    syncSelectionChange();
   } catch {}
 }
 
@@ -589,11 +646,69 @@ function moveCaretToEnd(editor: HTMLElement): void {
     const sel = window.getSelection();
     if (!sel) return;
     const range = document.createRange();
-    range.selectNodeContents(editor);
-    range.collapse(false);
+    const lastText = findEdgeTextNode(editor, 'last');
+    if (lastText) {
+      range.setStart(lastText, lastText.data.length);
+      range.collapse(true);
+    } else {
+      range.selectNodeContents(editor);
+      range.collapse(false);
+    }
     sel.removeAllRanges();
     sel.addRange(range);
+    syncSelectionChange();
   } catch {}
+}
+
+function normalizeComparableText(text: string): string {
+  return (text || '').replace(/[\s\u200B]+/g, ' ').trim();
+}
+
+function didEditorAcceptText(
+  editor: HTMLElement,
+  beforeNorm: string,
+  insertedText: string,
+  mode: 'replace' | 'end' | 'start'
+): boolean {
+  const afterNorm = normalizeComparableText(getEditorText(editor));
+  const needle = normalizeComparableText(insertedText);
+  if (!needle) return afterNorm !== beforeNorm;
+  if (mode === 'replace') {
+    return afterNorm === needle || afterNorm.includes(needle);
+  }
+  if (afterNorm === beforeNorm) return false;
+  // Verify at least the first meaningful chunk of insertedText landed in the editor
+  const probe = needle.slice(0, Math.min(needle.length, 32));
+  return afterNorm.includes(probe);
+}
+
+/**
+ * Gemini's Luminous/Islands Lexical editor handles `ClipboardEvent('paste')` synchronously via
+ * `PASTE_COMMAND` (`C.update(..., { discrete: true })`), splitting `\n` into paragraphs and
+ * committing React's controlled `value` state.
+ */
+function dispatchPasteText(
+  editor: HTMLElement,
+  text: string,
+  beforeNorm: string,
+  mode: 'replace' | 'end' | 'start'
+): boolean {
+  try {
+    if (typeof DataTransfer === 'undefined' || typeof ClipboardEvent === 'undefined') {
+      return false;
+    }
+    const dt = new DataTransfer();
+    dt.setData('text/plain', text);
+    const evt = new ClipboardEvent('paste', {
+      bubbles: true,
+      cancelable: true,
+      clipboardData: dt,
+    });
+    editor.dispatchEvent(evt);
+    return didEditorAcceptText(editor, beforeNorm, text, mode);
+  } catch {
+    return false;
+  }
 }
 
 function insertTextIntoContentEditable(
@@ -602,17 +717,10 @@ function insertTextIntoContentEditable(
   mode: boolean | 'replace' | 'end' | 'start'
 ): void {
   const pos = mode === true ? 'replace' : mode === false ? 'end' : mode;
+  const beforeNorm = normalizeComparableText(getEditorText(editor));
   editor.focus();
   if (pos === 'replace') {
-    try {
-      const sel = window.getSelection();
-      if (sel) {
-        const range = document.createRange();
-        range.selectNodeContents(editor);
-        sel.removeAllRanges();
-        sel.addRange(range);
-      }
-    } catch {}
+    selectAllInEditor(editor);
   } else if (pos === 'start') {
     moveCaretToStart(editor);
   } else {
@@ -620,13 +728,25 @@ function insertTextIntoContentEditable(
   }
 
   let ok = false;
-  try {
-    ok = document.execCommand('insertText', false, text);
-  } catch {}
+  const preferPaste = isLexicalEditor(editor) || text.includes('\n');
+
+  if (preferPaste) {
+    ok = dispatchPasteText(editor, text, beforeNorm, pos);
+  }
 
   if (!ok) {
-    // Lexical / modern contentEditable editors listen to beforeinput
-    const prevLen = (editor.textContent || '').length;
+    try {
+      const cmdOk = document.execCommand('insertText', false, text);
+      ok = cmdOk && didEditorAcceptText(editor, beforeNorm, text, pos);
+    } catch {}
+  }
+
+  if (!ok && !preferPaste) {
+    ok = dispatchPasteText(editor, text, beforeNorm, pos);
+  }
+
+  if (!ok) {
+    // Fallback: synthetic beforeinput for modern contentEditable editors
     try {
       editor.dispatchEvent(
         new InputEvent('beforeinput', {
@@ -636,10 +756,8 @@ function insertTextIntoContentEditable(
           data: text,
         })
       );
+      ok = didEditorAcceptText(editor, beforeNorm, text, pos);
     } catch {}
-    if ((editor.textContent || '').length !== prevLen) {
-      ok = true;
-    }
   }
 
   if (!ok) {
@@ -928,30 +1046,46 @@ export function replaceEditorText(editor: HTMLElement, nextText: string): void {
     return;
   }
 
-  const sel = window.getSelection();
-  if (sel) {
-    const range = document.createRange();
-    range.selectNodeContents(editor);
-    sel.removeAllRanges();
-    sel.addRange(range);
-  }
+  const beforeNorm = normalizeComparableText(getEditorText(editor));
+  selectAllInEditor(editor);
 
   let replaced = false;
-  try {
-    replaced = nextText
-      ? document.execCommand('insertText', false, nextText)
-      : document.execCommand('delete', false);
-  } catch {}
+  if (nextText) {
+    if (isLexicalEditor(editor) || nextText.includes('\n')) {
+      replaced = dispatchPasteText(editor, nextText, beforeNorm, 'replace');
+    }
+    if (!replaced) {
+      try {
+        const cmdOk = document.execCommand('insertText', false, nextText);
+        replaced = cmdOk && didEditorAcceptText(editor, beforeNorm, nextText, 'replace');
+      } catch {}
+    }
+    if (!replaced && !isLexicalEditor(editor)) {
+      replaced = dispatchPasteText(editor, nextText, beforeNorm, 'replace');
+    }
+  } else {
+    try {
+      const cmdOk = document.execCommand('delete', false);
+      replaced = cmdOk && getEditorText(editor).length === 0;
+    } catch {}
+    if (!replaced) {
+      try {
+        editor.dispatchEvent(
+          new InputEvent('beforeinput', {
+            bubbles: true,
+            cancelable: true,
+            inputType: 'deleteContentBackward',
+            data: null,
+          })
+        );
+        replaced = getEditorText(editor).length === 0;
+      } catch {}
+    }
+  }
 
   if (!replaced) {
     editor.textContent = nextText;
-    if (sel) {
-      const range = document.createRange();
-      range.selectNodeContents(editor);
-      range.collapse(false);
-      sel.removeAllRanges();
-      sel.addRange(range);
-    }
+    moveCaretToEnd(editor);
     editor.dispatchEvent(
       new InputEvent('input', {
         bubbles: true,
@@ -990,6 +1124,7 @@ async function augmentAndReplaySend(
         }
         if (docsHint) {
           insertTextIntoContentEditable(editor, `\n\n${docsHint}`, false);
+          await sleep(50);
         }
       }
       await triggerNativeSend(editor);
@@ -1193,7 +1328,7 @@ export function installGlobalSendInterceptor(
     const target = e.target as Node | null;
     if (!target || (target !== editor && !editor.contains(target))) return;
     // If @ mention autocomplete menu is open, let Enter pick the mention instead of sending
-    if (extractVisibleMentionNames().length > 0) return;
+    if (hasActiveMentionAutocomplete(editor)) return;
 
     tryIntercept(e);
   };
@@ -1218,6 +1353,27 @@ export function installGlobalSendInterceptor(
     document.removeEventListener('keydown', onKeyDown, true);
     document.removeEventListener('click', onClick, true);
   };
+}
+
+function hasActiveMentionAutocomplete(editor: HTMLElement): boolean {
+  // Explicit legacy @-mentions menu container
+  const legacyMenu = document.querySelector('at-mentions-menu-v2');
+  if (legacyMenu && isVisible(legacyMenu)) return true;
+
+  // Luminous/Islands Lexical sets aria-controls / aria-expanded on prompt-input when @-menu is open
+  const controlsId = editor.getAttribute('aria-controls');
+  if (controlsId) {
+    const controlled = document.getElementById(controlsId);
+    if (controlled && isVisible(controlled)) return true;
+  }
+  if (editor.getAttribute('aria-expanded') === 'true') return true;
+
+  // Fallback: only treat generic [role="listbox"]/[role="menu"] as mention popup if user is actively typing @...
+  const text = getEditorText(editor);
+  if (/(?:^|\s)@\S*$/.test(text) && extractVisibleMentionNames().length > 0) {
+    return true;
+  }
+  return false;
 }
 
 function extractVisibleMentionNames(): string[] {

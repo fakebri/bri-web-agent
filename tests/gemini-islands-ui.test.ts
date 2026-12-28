@@ -125,3 +125,177 @@ describe('Gemini Web Luminous/Islands UI compatibility', () => {
     assert.equal(byId.get('mode_menu')?.level, 'ok');
   });
 });
+
+describe('Luminous/Islands Task Mode thinking level unlock & Skill injection', () => {
+  it('patches MODE_PICKER_HOST_REMY configs from CHAT configs and extracts model catalog', async () => {
+    const modelLock = await import('../src/core/model-lock');
+
+    const payload = [
+      {
+        data: {
+          viewer: {
+            bardModeConfigs: [
+              {
+                id: '56fdd199312815e2',
+                modeCategory: 'MODE_CATEGORY_FAST',
+                title: 'Helium',
+                description: '日常帮助',
+              },
+              {
+                id: 'e6fa609c3fa255c0',
+                modeCategory: 'MODE_CATEGORY_PRO',
+                title: 'Neon',
+                description: '更深入的分析',
+              },
+            ],
+            geminiModePolicy: {
+              configs: [
+                {
+                  hosts: ['MODE_PICKER_HOST_CHAT'],
+                  implicitThinkingLevel: null,
+                  modeConfig: {
+                    modeCategory: 'MODE_CATEGORY_PRO',
+                    modeVariantId: null,
+                    title: 'Neon',
+                    thinkingLevelMenuDisplayStyle: 'THINKING_LEVEL_MENU_DISPLAY_STYLE_EXPANDABLE',
+                    thinkingLevelMenuHeaderTitle: '思考等级',
+                  },
+                  thinkingLevelConfigs: [
+                    {
+                      thinkingLevel: 'THINKING_LEVEL_STANDARD',
+                      title: '低',
+                      disabledFeatureGates: [],
+                    },
+                    {
+                      thinkingLevel: 'THINKING_LEVEL_MEDIUM',
+                      title: '中',
+                      disabledFeatureGates: [],
+                    },
+                    {
+                      thinkingLevel: 'THINKING_LEVEL_EXTENDED',
+                      title: '高',
+                      disabledFeatureGates: [],
+                    },
+                  ],
+                },
+                {
+                  hosts: ['MODE_PICKER_HOST_REMY'],
+                  implicitThinkingLevel: 'THINKING_LEVEL_STANDARD',
+                  modeConfig: {
+                    modeCategory: 'MODE_CATEGORY_PRO',
+                    modeVariantId: null,
+                    title: 'Neon',
+                    thinkingLevelMenuDisplayStyle: 'THINKING_LEVEL_MENU_DISPLAY_STYLE_FLAT',
+                    thinkingLevelMenuHeaderTitle: null,
+                  },
+                  thinkingLevelConfigs: [
+                    {
+                      thinkingLevel: 'THINKING_LEVEL_STANDARD',
+                      title: '低',
+                      disabledFeatureGates: [],
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      },
+    ];
+
+    // Simulate a partial SSR Relay preload chunk missing its trailing `]` (like models:0 Script #3)
+    const partialChunk = JSON.stringify(payload).slice(0, -1);
+    const patched = modelLock.patchGeminiModePolicyInText(partialChunk);
+    assert.equal(patched.modified, true);
+    assert.equal(patched.catalog.length, 2);
+    assert.equal(patched.catalog[1].id, 'e6fa609c3fa255c0');
+    assert.equal(patched.catalog[1].label, 'Neon');
+
+    const reparsed = JSON.parse(patched.text + ']');
+    const remyCfg = reparsed[0].data.viewer.geminiModePolicy.configs[1];
+    assert.equal(remyCfg.implicitThinkingLevel, null);
+    assert.equal(
+      remyCfg.modeConfig.thinkingLevelMenuDisplayStyle,
+      'THINKING_LEVEL_MENU_DISPLAY_STYLE_EXPANDABLE'
+    );
+    assert.equal(remyCfg.modeConfig.thinkingLevelMenuHeaderTitle, '思考等级');
+    assert.equal(remyCfg.thinkingLevelConfigs.length, 3);
+    assert.deepEqual(
+      remyCfg.thinkingLevelConfigs.map((c: any) => c.thinkingLevel),
+      ['THINKING_LEVEL_STANDARD', 'THINKING_LEVEL_MEDIUM', 'THINKING_LEVEL_EXTENDED']
+    );
+  });
+
+  it('injects enabled Skill instructions into Lexical prompt-input on Enter even when an unrelated [role=menu] is visible', async () => {
+    const { DEFAULT_CONFIG } = await import('../src/core/types');
+    const editor = dom.getEditorElement()!;
+    const sendBtn = dom.getSendButton()!;
+
+    // Place an unrelated visible [role="menu"] in the DOM to verify it does not block Enter interception
+    const strayMenu = document.createElement('div');
+    strayMenu.setAttribute('role', 'menu');
+    const strayItem = document.createElement('div');
+    strayItem.setAttribute('role', 'menuitem');
+    strayItem.textContent = 'Export to Docs';
+    strayMenu.appendChild(strayItem);
+    document.body.appendChild(strayMenu);
+
+    // Simulate Lexical's <p><span data-lexical-text="true">...</span></p> + synchronous PASTE_COMMAND handler
+    editor.innerHTML = '<p><span data-lexical-text="true">帮我审查这段代码</span></p>';
+    let pastedViaEvent = false;
+    editor.addEventListener('paste', (ev: Event) => {
+      const ce = ev as ClipboardEvent;
+      const text = ce.clipboardData?.getData('text/plain') || '';
+      if (!text) return;
+      ev.preventDefault();
+      pastedViaEvent = true;
+      const p = document.createElement('p');
+      p.textContent = text;
+      editor.appendChild(p);
+    });
+
+    let submittedText = '';
+    sendBtn.addEventListener('click', () => {
+      submittedText = dom.getEditorText(editor);
+    });
+
+    const cfg = {
+      ...DEFAULT_CONFIG,
+      enabledSkillIds: ['code-review'],
+      customSkills: [
+        {
+          id: 'code-review',
+          name: 'Code Review',
+          slug: 'review',
+          description: 'Review code carefully',
+          instructions: '请逐行检查安全性与边界条件。',
+          enabled: true,
+        },
+      ],
+    };
+
+    const cleanup = dom.installGlobalSendInterceptor(() => cfg);
+    try {
+      const enterEvt = new KeyboardEvent('keydown', {
+        key: 'Enter',
+        code: 'Enter',
+        bubbles: true,
+        cancelable: true,
+      });
+      editor.dispatchEvent(enterEvt);
+      assert.equal(enterEvt.defaultPrevented, true, 'Enter should be intercepted to inject skills');
+
+      // Wait for augmentAndReplaySend -> triggerNativeSend
+      await new Promise((r) => setTimeout(r, 260));
+      assert.match(submittedText, /帮我审查这段代码/);
+      assert.match(submittedText, /请逐行检查安全性与边界条件/);
+      // If JSDOM supports DataTransfer + ClipboardEvent, paste path should have been used
+      if (typeof DataTransfer !== 'undefined' && typeof ClipboardEvent !== 'undefined') {
+        assert.equal(pastedViaEvent, true);
+      }
+    } finally {
+      cleanup();
+      strayMenu.remove();
+    }
+  });
+});

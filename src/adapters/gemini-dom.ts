@@ -1356,7 +1356,9 @@ export function installGlobalSendInterceptor(
 }
 
 function hasActiveMentionAutocomplete(editor: HTMLElement): boolean {
-  // Explicit legacy @-mentions menu container
+  // Explicit Luminous/Islands (#at-mentions-v2-panel) or legacy (at-mentions-menu-v2) @-mentions container
+  const islandsMenu = document.getElementById('at-mentions-v2-panel');
+  if (islandsMenu && isVisible(islandsMenu)) return true;
   const legacyMenu = document.querySelector('at-mentions-menu-v2');
   if (legacyMenu && isVisible(legacyMenu)) return true;
 
@@ -1419,35 +1421,7 @@ function extractVisibleMentionNames(): string[] {
 }
 
 function clearEditorContent(editor: HTMLElement): void {
-  if (editor instanceof HTMLTextAreaElement || editor instanceof HTMLInputElement) {
-    const proto = Object.getPrototypeOf(editor);
-    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-    if (setter) setter.call(editor, '');
-    else editor.value = '';
-    editor.dispatchEvent(new Event('input', { bubbles: true }));
-    editor.dispatchEvent(new Event('change', { bubbles: true }));
-    return;
-  }
-
-  editor.focus();
-  let cleared = false;
-  try {
-    const sel = window.getSelection();
-    if (sel) {
-      const range = document.createRange();
-      range.selectNodeContents(editor);
-      sel.removeAllRanges();
-      sel.addRange(range);
-      cleared = document.execCommand('delete', false);
-    }
-  } catch {}
-  if (!cleared || getEditorText(editor).length > 0) {
-    editor.textContent = '';
-    editor.dispatchEvent(
-      new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' })
-    );
-    editor.dispatchEvent(new Event('change', { bubbles: true }));
-  }
+  replaceEditorText(editor, '');
 }
 
 export async function discoverAvailableMcps(): Promise<{

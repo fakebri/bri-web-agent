@@ -172,12 +172,23 @@ export function installThinkingLevelGuard(
         }
       }
     }
-    const text = (item.textContent || '').trim();
-    const firstToken = text.split(/\s+/)[0] || '';
-    if (/^(低|Low)$/i.test(firstToken)) return { level: 1, modeId: '', label: firstToken };
-    if (/^(中|Medium)$/i.test(firstToken)) return { level: 4, modeId: '', label: firstToken };
-    if (/^(高|High)$/i.test(firstToken)) return { level: 2, modeId: '', label: firstToken };
-    if (/^(极低|Minimal)$/i.test(firstToken)) return { level: 3, modeId: '', label: firstToken };
+    const htmlEl = item as HTMLElement;
+    const raw = (htmlEl.innerText || item.textContent || '').trim();
+    const firstLine = raw.split(/[\r\n]+/)[0]?.trim() || '';
+    const firstToken = firstLine.split(/\s+/)[0] || '';
+    // Match both standalone token ("高") and concatenated label+desc from textContent ("高超级详尽")
+    if (/^(?:极低|Minimal)(?:$|\s|[^a-zA-Z])/i.test(firstToken)) {
+      return { level: 3, modeId: '', label: /^Minimal/i.test(firstToken) ? 'Minimal' : '极低' };
+    }
+    if (/^(?:低|标准|Low|Standard)(?:$|\s|[^a-zA-Z])/i.test(firstToken)) {
+      return { level: 1, modeId: '', label: /^(?:Low|Standard)/i.test(firstToken) ? 'Low' : '低' };
+    }
+    if (/^(?:中|Medium)(?:$|\s|[^a-zA-Z])/i.test(firstToken)) {
+      return { level: 4, modeId: '', label: /^Medium/i.test(firstToken) ? 'Medium' : '中' };
+    }
+    if (/^(?:高|High)(?:$|\s|[^a-zA-Z])/i.test(firstToken)) {
+      return { level: 2, modeId: '', label: /^High/i.test(firstToken) ? 'High' : '高' };
+    }
     return null;
   }
 
@@ -261,7 +272,12 @@ export function installThinkingLevelGuard(
       const id = extractModelIdFromOptionTestId(item.getAttribute('data-test-id'));
       if (!id) continue;
       const existing = cachedModels.find((m) => m.id === id);
-      const label = existing?.label || formatMenuItemModelLabel(item.textContent || '', id);
+      const label =
+        existing?.label ||
+        formatMenuItemModelLabel(
+          (item.innerText || item.textContent || '').replace(/\n+/g, ' '),
+          id
+        );
       found.push({ id, label });
     }
     if (found.length > 0) {
@@ -332,7 +348,12 @@ export function installThinkingLevelGuard(
     const modelId = extractModelIdFromOptionTestId(item.getAttribute('data-test-id'));
     if (modelId) {
       const existing = cachedModels.find((m) => m.id === modelId);
-      const label = existing?.label || formatMenuItemModelLabel(item.textContent || '', modelId);
+      const label =
+        existing?.label ||
+        formatMenuItemModelLabel(
+          ((item as HTMLElement).innerText || item.textContent || '').replace(/\n+/g, ' '),
+          modelId
+        );
       persistMergedModels([{ id: modelId, label }]);
       const inTaskMode = isInTaskMode();
       if (resolveTargetModelId(cachedModelLock, inTaskMode)) {
@@ -462,7 +483,10 @@ export function installThinkingLevelGuard(
 
       const label =
         cachedModels.find((m) => m.id === targetModelId)?.label ||
-        formatMenuItemModelLabel(targetItem.textContent || '', targetModelId);
+        formatMenuItemModelLabel(
+          (targetItem.innerText || targetItem.textContent || '').replace(/\n+/g, ' '),
+          targetModelId
+        );
       console.info(
         `[Bri Web Agent] ${inTaskMode ? '任务' : '对话'}模式模型自动切换 (${reason}) -> ${label}`
       );

@@ -44,7 +44,7 @@ export const SELECTORS = {
     'rich-textarea textarea',
     'textarea[aria-label]',
   ],
-  inputContainers: 'input-area-v2, .input-area-container',
+  inputContainers: 'input-area-v2, .input-area-container, [data-test-id="chat-container"] form',
 
   stopButtons: [
     'button[data-test-id="stop-button"]',
@@ -116,9 +116,11 @@ export const SELECTORS = {
   userQueryAncestor:
     'user-query, [data-test-id="user-query"], .user-query-container, .query-content, [data-test-id="user-prompt-bubble"], [data-testid="vega-user-bubble"]',
 
-  mentionContainers: 'at-mentions-menu-v2, .cdk-overlay-container, [role="listbox"], [role="menu"]',
+  mentionContainers:
+    '#at-mentions-v2-panel, at-mentions-menu-v2, .cdk-overlay-container, [role="listbox"], [role="menu"]',
 
-  mentionItems: '[role="option"], [role="menuitem"], mat-option, gem-menu-item, button, li',
+  mentionItems:
+    '[id^="at-mentions-v2-item-"], [role="option"], [role="menuitem"], mat-option, gem-menu-item, button, li',
 
   // Thinking level & model selector UI
   modeMenuButton:

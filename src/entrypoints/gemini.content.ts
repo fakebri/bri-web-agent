@@ -1,5 +1,6 @@
 import { createApp } from 'vue';
 import {
+  applyLongChatPerfOpt,
   clickApprovalDecision,
   collectDomObservation,
   collectHeartbeatObservation,
@@ -47,31 +48,6 @@ export default defineContentScript({
     let liveConfig: AgentConfig = { ...DEFAULT_CONFIG };
     let liveTabOverrides: TabModeOverrides = {};
     let liveGoalActive = false;
-
-    const LONG_CHAT_STYLE_ID = 'gwa-long-chat-perf-style';
-    function applyLongChatPerfOpt(enabled: boolean) {
-      const existing = document.getElementById(LONG_CHAT_STYLE_ID);
-      if (enabled) {
-        if (!existing) {
-          const style = document.createElement('style');
-          style.id = LONG_CHAT_STYLE_ID;
-          style.textContent = `
-            infinite-scroller conversation-container,
-            .conversation-container,
-            user-query,
-            model-response,
-            [data-test-id="user-query"],
-            [data-test-id="model-response"] {
-              content-visibility: auto !important;
-              contain-intrinsic-size: auto 320px !important;
-            }
-          `;
-          (document.head || document.documentElement).appendChild(style);
-        }
-      } else if (existing) {
-        existing.remove();
-      }
-    }
 
     loadConfig()
       .then((cfg) => {

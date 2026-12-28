@@ -299,3 +299,55 @@ describe('Luminous/Islands Task Mode thinking level unlock & Skill injection', (
     }
   });
 });
+
+describe('Long-chat offscreen virtualization (applyLongChatPerfOpt)', () => {
+  it('virtualizes older settled turns while keeping the last 2 turns, streaming turns, and approval cards rendered', () => {
+    env.setHtml(`
+      <div data-test-id="chat-container">
+        <div data-testid="chat-split-transcript-column">
+          <div data-test-id="user-query" id="uq-1">Q1</div>
+          <div data-test-id="model-response" data-turn-status="settled" id="mr-1">A1</div>
+
+          <div data-test-id="user-query" id="uq-2">Q2</div>
+          <div data-test-id="model-response" data-turn-status="settled" id="mr-2">
+            A2
+            <div data-testid="remy-elicitation-card"><button>允许一次</button></div>
+          </div>
+
+          <div data-test-id="user-query" id="uq-3">Q3</div>
+          <div data-test-id="model-response" data-turn-status="settled" id="mr-3">A3</div>
+
+          <div data-test-id="user-query" id="uq-4">Q4</div>
+          <div data-test-id="model-response" data-turn-status="streaming" id="mr-4">A4...</div>
+        </div>
+      </div>
+    `);
+    dom.invalidateDomObservation();
+
+    dom.applyLongChatPerfOpt(true);
+    try {
+      const styleEl = document.getElementById('gwa-long-chat-perf-style');
+      assert.ok(styleEl, 'long-chat style element should be mounted');
+      assert.match(styleEl!.textContent || '', /data-gwa-recent-turn/);
+
+      // Turn 1 (old & settled): virtualized (NOT stamped)
+      assert.equal(document.getElementById('uq-1')!.hasAttribute('data-gwa-recent-turn'), false);
+      assert.equal(document.getElementById('mr-1')!.hasAttribute('data-gwa-recent-turn'), false);
+
+      // Turn 2 user query is old (virtualized), but mr-2 hosts an elicitation card so it stays protected
+      assert.equal(document.getElementById('uq-2')!.hasAttribute('data-gwa-recent-turn'), false);
+      assert.equal(document.getElementById('mr-2')!.getAttribute('data-gwa-recent-turn'), '1');
+
+      // Turns 3 & 4 (last 2 turns): protected from content-visibility skipping
+      assert.equal(document.getElementById('uq-3')!.getAttribute('data-gwa-recent-turn'), '1');
+      assert.equal(document.getElementById('mr-3')!.getAttribute('data-gwa-recent-turn'), '1');
+      assert.equal(document.getElementById('uq-4')!.getAttribute('data-gwa-recent-turn'), '1');
+      assert.equal(document.getElementById('mr-4')!.getAttribute('data-gwa-recent-turn'), '1');
+    } finally {
+      dom.applyLongChatPerfOpt(false);
+    }
+
+    assert.equal(document.getElementById('gwa-long-chat-perf-style'), null);
+    assert.equal(document.querySelectorAll('[data-gwa-recent-turn]').length, 0);
+  });
+});

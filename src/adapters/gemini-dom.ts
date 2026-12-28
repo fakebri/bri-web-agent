@@ -1954,7 +1954,102 @@ export function collectDomObservation(): DomObservation {
   return obs;
 }
 
+// ==================== Long-Chat Offscreen Virtualization ====================
+const LONG_CHAT_STYLE_ID = 'gwa-long-chat-perf-style';
+const RECENT_TURN_ATTR = 'data-gwa-recent-turn';
+const LONG_CHAT_PERF_CSS = `
+  infinite-scroller conversation-container:not([${RECENT_TURN_ATTR}]),
+  .conversation-container:not([${RECENT_TURN_ATTR}]),
+  user-query:not([${RECENT_TURN_ATTR}]),
+  model-response:not([${RECENT_TURN_ATTR}]),
+  [data-test-id="user-query"]:not([${RECENT_TURN_ATTR}]),
+  [data-test-id="model-response"][data-turn-status="settled"]:not([${RECENT_TURN_ATTR}]),
+  [data-test-id="model-response"]:not([data-turn-status]):not([${RECENT_TURN_ATTR}]) {
+    content-visibility: auto !important;
+    contain-intrinsic-size: auto 320px !important;
+  }
+`;
+
+let longChatPerfEnabled = false;
+let stampedRecentElements = new Set<Element>();
+
+function refreshRecentTurnMarkers(): void {
+  const root = document.querySelector(SELECTORS.chatRoot) || document.body;
+  if (!root) return;
+
+  const keep = new Set<Element>();
+  const keepTail = (nodes: ArrayLike<Element>, count = 2) => {
+    const start = Math.max(0, nodes.length - count);
+    for (let i = start; i < nodes.length; i++) {
+      keep.add(nodes[i]);
+    }
+  };
+
+  keepTail(root.querySelectorAll('conversation-container, .conversation-container'), 2);
+  keepTail(root.querySelectorAll('user-query, [data-test-id="user-query"]'), 2);
+
+  const modelNodes = collectTopLevelModelResponseNodes(root);
+  keepTail(modelNodes, 2);
+
+  // Also protect any turn that is actively streaming/unsynced, scroll-anchored, or hosting an elicitation/dialog
+  for (const node of modelNodes) {
+    const status = node.getAttribute('data-turn-status');
+    if ((status && status !== 'settled') || node.getAttribute('data-scroll-anchor') === 'true') {
+      keep.add(node);
+      continue;
+    }
+    if (
+      node.querySelector(
+        '[data-testid*="elicitation"], [data-test-id*="elicitation"], [role="dialog"]'
+      )
+    ) {
+      keep.add(node);
+    }
+  }
+
+  for (const prev of stampedRecentElements) {
+    if (!keep.has(prev)) {
+      prev.removeAttribute(RECENT_TURN_ATTR);
+    }
+  }
+  for (const el of keep) {
+    if (!el.hasAttribute(RECENT_TURN_ATTR)) {
+      el.setAttribute(RECENT_TURN_ATTR, '1');
+    }
+  }
+  stampedRecentElements = keep;
+}
+
+export function applyLongChatPerfOpt(enabled: boolean): void {
+  longChatPerfEnabled = Boolean(enabled);
+  const existing = document.getElementById(LONG_CHAT_STYLE_ID);
+
+  if (longChatPerfEnabled) {
+    refreshRecentTurnMarkers();
+    if (!existing) {
+      const style = document.createElement('style');
+      style.id = LONG_CHAT_STYLE_ID;
+      style.textContent = LONG_CHAT_PERF_CSS;
+      (document.head || document.documentElement).appendChild(style);
+    } else if (existing.textContent !== LONG_CHAT_PERF_CSS) {
+      existing.textContent = LONG_CHAT_PERF_CSS;
+    }
+  } else {
+    if (existing) existing.remove();
+    for (const el of stampedRecentElements) {
+      el.removeAttribute(RECENT_TURN_ATTR);
+    }
+    stampedRecentElements.clear();
+    for (const el of document.querySelectorAll(`[${RECENT_TURN_ATTR}]`)) {
+      el.removeAttribute(RECENT_TURN_ATTR);
+    }
+  }
+}
+
 function collectDomObservationUncached(): DomObservation {
+  if (longChatPerfEnabled) {
+    refreshRecentTurnMarkers();
+  }
   if (lastObservedPathname && lastObservedPathname !== location.pathname) {
     const entry = lastObservedPathname.match(/^(\/u\/\d+)?\/(?:app|devmode)?\/?$/);
     if (!entry || !location.pathname.startsWith((entry[1] || '') + '/app/')) resetLiveTps();
